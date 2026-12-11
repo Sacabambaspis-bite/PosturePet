@@ -1,0 +1,4 @@
+- 所有 MediaPipe 相关的坐标计算必须放在 core/ 目录下。
+- UI 层使用 PyQt5，摄像头读取和推理必须放在 QThread 子类中，禁止在主线程阻塞。
+- 关键点索引使用 MediaPipe 原生枚举（如 mp.solutions.pose.PoseLandmark），禁止硬编码数字。
+- 代码注释使用中文，关键函数注明输入/输出。

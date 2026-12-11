@@ -1,0 +1,6 @@
+mediapipe==0.10.21
+opencv-python==4.11.0.86
+PyQt5
+pygame
+pyinstaller
+matplotlib
