@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from PyQt5.QtCore import QPoint, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QPoint, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QMovie
-from PyQt5.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QLabel, QLayout, QVBoxLayout, QWidget
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assests" / "gifs"
 
@@ -36,9 +36,13 @@ class PetWidget(QWidget):
         # 让鼠标事件穿透到窗口本身，保证任意位置都能拖动
         self.label.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.label.setScaledContents(True)
+        # 允许缩小到任意尺寸，否则 QLabel 的图片固有尺寸会成为窗口最小尺寸
+        self.label.setMinimumSize(0, 0)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        # 不让布局反推窗口最小尺寸，保证 resize 可以双向缩放
+        layout.setSizeConstraint(QLayout.SetNoConstraint)
         layout.addWidget(self.label)
 
         # 提示气泡：独立的置顶小窗口，显示在桌宠上方
@@ -65,6 +69,9 @@ class PetWidget(QWidget):
         self.movie = None
         self.current_state = None
         self.drag_offset = None
+        # 桌宠缩放百分比与 GIF 原始尺寸，用于按比例 resize
+        self.scale_percent = 100
+        self._base_size = QSize(0, 0)
 
         self.set_state("NORMAL")
 
@@ -111,7 +118,8 @@ class PetWidget(QWidget):
         # 按 GIF 首帧尺寸调整窗口，避免透明区域过大
         frame_size = self.movie.currentPixmap().size()
         if not frame_size.isEmpty():
-            self.resize(frame_size)
+            self._base_size = frame_size
+            self._apply_scale()
 
         self.label.setMovie(self.movie)
         # 播完自动重播，实现无限循环
@@ -121,6 +129,24 @@ class PetWidget(QWidget):
 
         if state == "TOO_CLOSE":
             self.show_bubble("离屏幕太近啦，退后一点！")
+
+    def set_scale_percent(self, percent):
+        # 输入：缩放百分比 percent（50-150）
+        # 输出：无，按比例缩放桌宠窗口
+        self.scale_percent = max(int(percent), 10)
+        self._apply_scale()
+
+    def _apply_scale(self):
+        # 输入：无
+        # 输出：无，依据原始 GIF 尺寸与当前百分比等比例 resize
+        if self._base_size.isEmpty():
+            return
+        scale = self.scale_percent / 100.0
+        width = max(int(self._base_size.width() * scale), 1)
+        height = max(int(self._base_size.height() * scale), 1)
+        # 先解除最小尺寸限制，否则缩小会被窗口最小值钳制，只能单向放大
+        self.setMinimumSize(1, 1)
+        self.resize(width, height)
 
     def mousePressEvent(self, event):
         # 输入：鼠标按下事件 event

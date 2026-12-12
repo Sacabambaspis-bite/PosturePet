@@ -29,6 +29,13 @@ class CameraThread(QThread):
         # 标志在 start() 之前就为 True：若初始化期间收到 stop()，循环会直接跳过
         self._running = True
         self._last_state = None
+        # 坐姿识别开关：关闭时只保留采集循环，避免占用算力
+        self._enabled = True
+
+    def set_enabled(self, enabled):
+        # 输入：是否开启坐姿识别 enabled
+        # 输出：无，供 UI 复选框切换
+        self._enabled = bool(enabled)
 
     def stop(self):
         # 输入：无
@@ -83,6 +90,12 @@ class CameraThread(QThread):
 
                 # 水平镜像，画面方向与用户动作一致
                 frame = cv2.flip(frame, 1)
+
+                # 坐姿识别关闭时只空转，不推理也不发状态
+                if not self._enabled:
+                    time.sleep(0.05)
+                    continue
+
                 result = detector.process_frame(frame)
 
                 head_offset = result["head_forward"] - config.BASELINE_HEAD

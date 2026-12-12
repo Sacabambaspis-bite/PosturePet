@@ -44,6 +44,24 @@ class Database:
                 event_type TEXT NOT NULL,
                 FOREIGN KEY (session_id) REFERENCES focus_sessions (id)
             );
+
+            CREATE TABLE IF NOT EXISTS focus_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER,
+                start_time REAL NOT NULL,
+                end_time REAL NOT NULL,
+                target TEXT NOT NULL,
+                warning_count INTEGER NOT NULL,
+                comment TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS todos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                text TEXT NOT NULL,
+                minutes INTEGER,
+                completed INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -135,6 +153,84 @@ class Database:
         for (event_time,) in rows:
             counts[time.localtime(event_time).tm_hour] += 1
         return counts
+
+    def save_focus_record(self, session_id, start_time, end_time, target, warning_count, comment):
+        # 输入：会话 id、起止时间戳、目标文案、警告次数、人性化评语
+        # 输出：True 表示保存成功，False 表示失败
+        cursor = self._execute_write(
+            "INSERT INTO focus_records "
+            "(session_id, start_time, end_time, target, warning_count, comment) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, start_time, end_time, target, warning_count, comment),
+        )
+        return cursor is not None
+
+    def get_focus_records(self, limit=100):
+        # 输入：最多返回的记录条数 limit
+        # 输出：按开始时间倒序的专注汇总列表，每项为 dict
+        try:
+            rows = self.conn.execute(
+                "SELECT start_time, end_time, target, warning_count, comment "
+                "FROM focus_records ORDER BY start_time DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            print(f"数据库读取失败：{exc}")
+            return []
+        return [
+            {
+                "start_time": row[0],
+                "end_time": row[1],
+                "target": row[2],
+                "warning_count": row[3],
+                "comment": row[4],
+            }
+            for row in rows
+        ]
+
+    def add_todo(self, text, minutes=None):
+        # 输入：待办内容 text、任务时长 minutes（None 表示未设置）
+        # 输出：新待办 id；失败返回 None
+        cursor = self._execute_write(
+            "INSERT INTO todos (text, minutes, completed, created_at) VALUES (?, ?, 0, ?)",
+            (text, minutes, time.time()),
+        )
+        return cursor.lastrowid if cursor is not None else None
+
+    def update_todo(self, todo_id, text, minutes, completed):
+        # 输入：待办 id、内容 text、时长 minutes（可为 None）、是否完成 completed
+        # 输出：True 表示更新成功
+        cursor = self._execute_write(
+            "UPDATE todos SET text = ?, minutes = ?, completed = ? WHERE id = ?",
+            (text, minutes, 1 if completed else 0, todo_id),
+        )
+        return cursor is not None
+
+    def delete_todo(self, todo_id):
+        # 输入：待办 id
+        # 输出：True 表示删除成功
+        cursor = self._execute_write("DELETE FROM todos WHERE id = ?", (todo_id,))
+        return cursor is not None
+
+    def get_todos(self):
+        # 输入：无
+        # 输出：按创建顺序排列的待办列表，每项为 dict
+        try:
+            rows = self.conn.execute(
+                "SELECT id, text, minutes, completed FROM todos ORDER BY id ASC"
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            print(f"数据库读取失败：{exc}")
+            return []
+        return [
+            {
+                "id": row[0],
+                "text": row[1],
+                "minutes": row[2],
+                "completed": bool(row[3]),
+            }
+            for row in rows
+        ]
 
     def close(self):
         # 输入：无

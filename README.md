@@ -9,7 +9,9 @@
 - **离屏距离预警**：MediaPipe FaceMesh 以面部宽度占画面比例估算距离，连续 3 秒过近触发 `TOO_CLOSE`。
 - **桌宠反馈**：无边框置顶桌宠按状态切换 GIF（正常 / 警告 / 过近），并弹出气泡提醒，可鼠标拖拽。
 - **番茄钟**：25 分钟专注 + 5 分钟休息，专注中被提醒姿态不良会自动暂停计时。
-- **数据记录与报告**：专注会话与不良姿态事件落库，主窗口以 matplotlib 柱状图展示今日逐小时坐姿报告。
+- **专注日志**：每次番茄钟结束后按「起止时间 + 目标 + 警告次数 + 人性化评语」写入数据库，日志页可滚动查看。
+- **待办事项**：支持新增、编辑（内容 / 时长 / 完成状态）、删除（二次确认）与一键开始计时；数据持久化到 SQLite，重启后自动恢复。
+- **统一字体与主题**：全局加载随项目分发的「荆南麦圆体」，加载失败自动回退系统字体；背景图 + 半透明白色遮罩。
 - **隐私优先**：视频帧只在内存中处理，不落盘、不上传；数据库位于 `data/posture_pet.db`。
 
 ## 技术栈
@@ -18,7 +20,6 @@
 - MediaPipe 0.10.21（Pose / FaceMesh）
 - OpenCV 4.11
 - PyQt5（桌宠窗口、番茄钟 UI、信号槽线程通信）
-- matplotlib（今日报告图表）
 - SQLite（本地存储，WAL 模式）
 
 ## 项目结构
@@ -35,16 +36,20 @@ PosturePet/
 │   └── pomodoro.py          # 番茄钟状态机（IDLE / FOCUSING / BREAKING）
 ├── ui/
 │   ├── pet_widget.py        # 桌宠窗口：GIF、气泡、右键菜单、拖拽
-│   └── main_window.py       # 番茄钟主窗口 + matplotlib 报告
+│   ├── main_window.py       # 主窗口：番茄钟 / 待办 / 设置 / 专注日志页
+│   └── font_setup.py        # 全局字体加载与回退
 ├── utils/
-│   ├── config.py            # 窗口、阈值、时长等常量
+│   ├── config.py            # 窗口、阈值、时长、字体等常量
 │   └── smoothing.py         # 滑动窗口移动平均
 ├── data/
-│   └── db_manager.py        # SQLite 读写（会话、姿态事件、今日统计）
+│   └── db_manager.py        # SQLite 读写（会话、姿态事件、专注总结、待办 CRUD）
 ├── test/
 │   ├── test_camera.py       # 摄像头 + Pose 关键点可视化自测
 │   └── test_pose_metrics.py # 姿态指标 + 基线校准自测
-└── assests/gifs/            # 桌宠 GIF 素材
+└── assests/
+    ├── gifs/                # 桌宠 GIF 素材
+    ├── images/              # 背景图 bg_main.png
+    └── fonts/               # 界面字体（otf）
 ```
 
 ## 安装
@@ -64,8 +69,27 @@ pip install -r requirements.txt
 ```
 
 - 桌宠显示在屏幕右下角，可鼠标左键拖动。
-- **右键桌宠**打开番茄钟主窗口：开始专注 / 今日报告 / 退出。
-- 主窗口关闭只会隐藏，程序继续在后台运行；请通过主窗口“退出”按钮结束程序。
+- **右键桌宠**打开主窗口：开始/暂停专注、提前结束、编辑目标、音量与桌宠大小、待办事项、查看日志。
+- 主窗口关闭只会隐藏，程序继续在后台运行；请通过系统托盘菜单「退出」结束程序。
+
+## 待办事项使用说明
+
+1. 点击「添加待办事项」，输入内容；勾选「设置任务时长」可一并指定分钟数，不勾选则显示「未设置时长」。
+2. 每条待办右侧提供三个按钮：
+   - **编辑**：修改内容、时长与「已完成」状态；标记完成后条目标题显示删除线。
+   - **删除**：弹出二次确认，确认后才删除数据库记录与界面条目。
+   - **开始**：直接以该待办为目标启动专注计时；若未设置时长，会弹出时长设置窗口，确认后写入数据库并立即开始。
+3. 待办数量超过可视区域时列表自动出现滚动条；所有变更实时写入 SQLite，重启程序后自动恢复。
+4. 专注进行中点击「开始」会被提示先结束当前专注，避免计时冲突。
+
+## 数据库表结构（data/posture_pet.db）
+
+| 表 | 用途 | 主要字段 |
+| --- | --- | --- |
+| `focus_sessions` | 专注会话 | `start_time`、`end_time`、`duration_minutes` |
+| `posture_events` | 不良姿态事件 | `session_id`、`event_time`、`event_type` |
+| `focus_records` | 每次专注的总结 | `target`、`warning_count`、`comment` |
+| `todos` | 待办事项 | `text`、`minutes`（可空）、`completed`、`created_at` |
 
 ## 配置说明（utils/config.py）
 
@@ -92,14 +116,14 @@ pip install -r requirements.txt
 ## 打包
 
 ```powershell
-pyinstaller -F -w main.py
+pyinstaller -F -w --add-data "assests;assests" main.py
 ```
 
 ## 常见问题
 
 - **`ImportError: DLL load failed while importing _framework_bindings`**：本环境必须先导入 mediapipe 再导入 PyQt5，`main.py` 已按此顺序组织导入，请勿调整。
 - **摄像头无法打开**：确认未被其他软件占用，程序会打印友好提示而不是崩溃。
-- **图表中文显示为方框**：`ui/main_window.py` 会自动尝试 SimHei / 微软雅黑 / 宋体，均缺失时回退默认字体。
+- **界面字体回退**：优先加载 `assests/fonts/` 下的荆南麦圆体；文件缺失或注册失败时回退微软雅黑，仍不可用则使用系统默认字体，不会影响启动。
 - **桌宠缺少 `too_close.gif`**：会自动复用 `warning.GIF`，放入同名素材后自动生效。
 
 ## 数据与隐私

@@ -1,7 +1,32 @@
+import sys
+from pathlib import Path
+
 # 主窗口基础配置
 WINDOW_TITLE = "PosturePet"
 WINDOW_WIDTH = 800
 WINDOW_HEIGHT = 600
+
+# 默认专注目标文案与偏好设置
+DEFAULT_TARGET = "保持坐姿专注"
+VOLUME = 50
+PET_SCALE = 100
+
+# 全局界面字体：使用随项目分发的 OTF，加载失败时回退到系统字体
+FONT_FILE_NAME = "assests/fonts/荆南麦圆体KingnamMaiyuan.otf"
+FALLBACK_FONT_FAMILY = "Microsoft YaHei"
+
+
+def resource_path(relative):
+    # 输入：相对于项目根目录的资源路径 relative
+    # 输出：绝对路径；兼容 PyInstaller 打包后的临时解压目录
+    base = getattr(sys, "_MEIPASS", None)
+    if base is None:
+        base = Path(__file__).resolve().parent.parent
+    return str(Path(base) / relative)
+
+
+FONT_FILE = resource_path(FONT_FILE_NAME)
+
 
 # 姿态平滑：滑动窗口帧数
 SMOOTHING_WINDOW_SIZE = 15

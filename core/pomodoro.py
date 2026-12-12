@@ -63,6 +63,16 @@ class Pomodoro(QObject):
         self._set_state(self.IDLE)
         self.tick.emit(self.remaining_seconds)
 
+    def set_focus_minutes(self, minutes):
+        # 输入：新的专注分钟数 minutes
+        # 输出：True 表示已生效；False 表示当前非待机状态，未修改
+        if self.state != self.IDLE:
+            return False
+        self.focus_seconds = max(int(minutes), 1) * 60
+        self.remaining_seconds = self.focus_seconds
+        self.tick.emit(self.remaining_seconds)
+        return True
+
     def handle_posture_warning(self, posture_state=None):
         # 输入：姿态状态 posture_state（None 或 "WARNING"）
         # 输出：无；专注中收到 WARNING 时暂停计时，并通知 UI 弹警告
