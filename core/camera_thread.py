@@ -5,6 +5,7 @@ import cv2
 # 注意：本环境必须先导入 mediapipe 再导入 PyQt5，否则 mediapipe 会报
 # "DLL load failed while importing _framework_bindings"，故此处调整了导入顺序
 import utils.config as config
+from core.emotion_state import EmotionStateMachine
 from core.face_detector import FaceDetector
 from core.pose_detector import PoseDetector
 from core.posture_state import PostureStateMachine
@@ -19,6 +20,8 @@ class CameraThread(QThread):
 
     # 状态变化时发送（NORMAL / WARNING）
     status_changed = pyqtSignal(str)
+    # 情绪状态变化时发送（NORMAL / TIRED / ANXIOUS），仅在切换瞬间发出
+    emotion_changed = pyqtSignal(str)
     # 每帧发送头部前伸偏差与脊柱角度偏差
     metrics_updated = pyqtSignal(float, float)
 
@@ -29,6 +32,8 @@ class CameraThread(QThread):
         # 标志在 start() 之前就为 True：若初始化期间收到 stop()，循环会直接跳过
         self._running = True
         self._last_state = None
+        # 上一次情绪状态，用于仅在切换时发信号，避免每帧刷气泡
+        self._last_emotion = None
         # 坐姿识别开关：关闭时只保留采集循环，避免占用算力
         self._enabled = True
 
@@ -75,6 +80,7 @@ class CameraThread(QThread):
         detector = None
         face_detector = None
         state_machine = PostureStateMachine()
+        emotion_machine = EmotionStateMachine()
         frame_index = 0
         face_width_ratio = 0.0
         too_close_start = None
@@ -93,6 +99,9 @@ class CameraThread(QThread):
 
                 # 坐姿识别关闭时只空转，不推理也不发状态
                 if not self._enabled:
+                    # 清空情绪连续计时，避免重新开启后立刻误判
+                    emotion_machine.reset()
+                    self._last_emotion = None
                     time.sleep(0.05)
                     continue
 
@@ -109,9 +118,32 @@ class CameraThread(QThread):
                 frame_index += 1
                 if frame_index % FACE_PROCESS_INTERVAL == 0:
                     face_result = face_detector.process_frame(frame)
-                    face_width_ratio = face_result["face_width_ratio"]
-                    if not face_result["detected"]:
+                    if face_result["detected"]:
+                        face_width_ratio = face_result["face_width_ratio"]
+                        emotion_state = emotion_machine.update(
+                            face_result["ear"], face_result["brow_furrow"], now
+                        )
+                    else:
                         face_width_ratio = 0.0
+                        # 离开画面时清空连续计时，重新出现后需重新累计
+                        emotion_machine.reset()
+                        emotion_state = emotion_machine.state
+
+                    # 只在情绪状态切换的瞬间通知 UI，防止气泡反复闪烁
+                    if emotion_state != self._last_emotion:
+                        self._last_emotion = emotion_state
+                        if face_result["detected"]:
+                            print(
+                                f"[检测] 情绪状态切换 -> {emotion_state} "
+                                f"(ear={face_result['ear']:.3f}, "
+                                f"brow={face_result['brow_furrow']:.3f})"
+                            )
+                        else:
+                            print(
+                                f"[检测] 情绪状态切换 -> {emotion_state}"
+                                "（未检测到人脸，计时重置）"
+                            )
+                        self.emotion_changed.emit(emotion_state)
 
                 # 面部占比连续超过阈值一段时间后判定为离屏幕过近
                 if face_width_ratio > config.FACE_TOO_CLOSE_THRESHOLD:
@@ -126,6 +158,7 @@ class CameraThread(QThread):
                 ui_state = "TOO_CLOSE" if too_close else posture_state
                 if ui_state != self._last_state:
                     self._last_state = ui_state
+                    print(f"[检测] 姿态状态切换 -> {ui_state}")
                     self.status_changed.emit(ui_state)
         finally:
             self._running = False

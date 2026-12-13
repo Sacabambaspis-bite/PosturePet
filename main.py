@@ -23,14 +23,18 @@ from ui.pet_widget import PetWidget
 SCREEN_MARGIN = 30
 
 
-def build_comment(warning_count):
-    # 输入：本次专注的警告次数 warning_count
+def build_comment(warning_count, care_count=0):
+    # 输入：本次专注的警告次数 warning_count、情绪关怀次数 care_count
     # 输出：根据次数生成的人性化评语
     if warning_count == 0:
-        return "坐姿保持良好，太棒了，继续加油！"
-    if warning_count <= 3:
-        return "坐姿基本端正，偶尔需要注意一下哦。"
-    return "坐姿有待提高，长期这样颈椎会抗议的，挺直腰板吧！"
+        comment = "坐姿保持良好，太棒了，继续加油！"
+    elif warning_count <= 3:
+        comment = "坐姿基本端正，偶尔需要注意一下哦。"
+    else:
+        comment = "坐姿有待提高，长期这样颈椎会抗议的，挺直腰板吧！"
+    if care_count > 0:
+        comment += f"期间提醒了 {care_count} 次注意休息。"
+    return comment
 
 
 def main():
@@ -56,11 +60,12 @@ def main():
     )
     pet.set_scale_percent(config.PET_SCALE)
 
-    # 当前专注会话：id、开始时间、警告次数、目标文案
+    # 当前专注会话：id、开始时间、警告次数、情绪关怀次数、目标文案
     session = {
         "id": None,
         "start_time": None,
         "warning_count": 0,
+        "care_count": 0,
         "target": main_window.target_text,
     }
 
@@ -70,6 +75,7 @@ def main():
         session["id"] = db.start_session()
         session["start_time"] = time.time()
         session["warning_count"] = 0
+        session["care_count"] = 0
         session["target"] = main_window.target_text
 
     def finalize_session(show_log=False, notify=True):
@@ -80,13 +86,14 @@ def main():
         end_time = time.time()
         duration = max((end_time - session["start_time"]) / 60, 0)
         db.end_session(session["id"], round(duration, 2))
-        comment = build_comment(session["warning_count"])
+        comment = build_comment(session["warning_count"], session["care_count"])
         db.save_focus_record(
             session["id"],
             session["start_time"],
             end_time,
             session["target"],
             session["warning_count"],
+            session["care_count"],
             comment,
         )
         session["id"] = None
@@ -125,17 +132,30 @@ def main():
 
     def on_status_changed(state):
         # 输入：姿态/距离状态 state
-        # 输出：无；更新桌宠，并在专注期间累计警告次数
+        # 输出：无；更新桌宠，并在状态刚切换时弹出对应气泡
         pet.set_state(state)
+        # status_changed 只在切换瞬间发出，这里不会每帧重复弹气泡
+        if state == "WARNING":
+            pet.show_bubble("坐直一点哦，要驼背啦！")
+        elif state == "TOO_CLOSE":
+            pet.show_bubble("离屏幕太近啦，退后一点！")
         if state == "WARNING" and pomodoro.is_focusing and session["id"] is not None:
             session["warning_count"] += 1
         pomodoro.handle_posture_warning(state)
 
+    def on_emotion_changed(state):
+        # 输入：情绪状态 state（NORMAL / TIRED / ANXIOUS）
+        # 输出：无；情绪关怀优先级低于姿态警告，交给 PetWidget 判定是否静默
+        if not pet.handle_emotion_care(state):
+            return
+        # 只统计真正弹出过关怀气泡的次数
+        if state in ("TIRED", "ANXIOUS") and pomodoro.is_focusing and session["id"] is not None:
+            session["care_count"] += 1
+
     def on_posture_alert():
         # 输入：无
-        # 输出：无，专注中收到姿态警告时提示并切换按钮
+        # 输出：无，专注中收到姿态警告时切换按钮（气泡由状态切换处统一处理）
         main_window.set_start_text("继续")
-        pet.show_bubble("专注中，请保持坐姿！")
 
     def on_target_updated(text, minutes):
         # 输入：新的目标文本 text、新的专注分钟数 minutes
@@ -188,6 +208,8 @@ def main():
     main_window.todo_start_requested.connect(on_todo_start)
     # 姿态状态：更新桌宠 GIF，累计警告次数，并交给番茄钟判断是否暂停
     camera_thread.status_changed.connect(on_status_changed)
+    # 情绪/疲劳状态：切换瞬间触发一次关怀气泡
+    camera_thread.emotion_changed.connect(on_emotion_changed)
     pomodoro.warning_requested.connect(on_posture_alert)
     # 设置项
     main_window.pet_scale_changed.connect(pet.set_scale_percent)

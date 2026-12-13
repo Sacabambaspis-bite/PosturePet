@@ -49,3 +49,12 @@ POMODORO_BREAK_MINUTES = 5
 # 离屏幕过近判定：面部宽度 / 画面宽度 超过阈值并持续一段时间
 FACE_TOO_CLOSE_THRESHOLD = 0.4
 FACE_TOO_CLOSE_DURATION = 3.0
+
+# 疲劳 / 情绪关怀：EAR（眼睛纵横比）低于阈值视为闭眼或长时间不眨眼
+EAR_THRESHOLD = 0.18
+# 皱眉指数（眉毛内侧到鼻梁的垂直距离）低于阈值视为持续皱眉
+# 该数值与摄像头分辨率、坐姿距离相关，可依据实际画面微调
+BROW_THRESHOLD = 0.02
+# 连续满足条件多久后进入对应情绪状态（秒）
+TIRED_DURATION = 20.0
+ANXIOUS_DURATION = 15.0

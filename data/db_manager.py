@@ -52,6 +52,7 @@ class Database:
                 end_time REAL NOT NULL,
                 target TEXT NOT NULL,
                 warning_count INTEGER NOT NULL,
+                care_count INTEGER NOT NULL DEFAULT 0,
                 comment TEXT NOT NULL
             );
 
@@ -65,6 +66,24 @@ class Database:
             """
         )
         self.conn.commit()
+        # 旧版本数据库没有 care_count 字段，这里做一次轻量迁移
+        self._ensure_column("focus_records", "care_count", "INTEGER NOT NULL DEFAULT 0")
+
+    def _ensure_column(self, table, column, definition):
+        # 输入：表名 table、字段名 column、字段定义 definition
+        # 输出：无；字段不存在时执行 ALTER TABLE 补齐
+        try:
+            rows = self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+        except sqlite3.OperationalError as exc:
+            print(f"数据库读取失败：{exc}")
+            return
+        if column in {row[1] for row in rows}:
+            return
+        try:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.commit()
+        except sqlite3.OperationalError as exc:
+            print(f"数据库字段迁移失败：{exc}")
 
     def _execute_write(self, sql, params=()):
         # 输入：SQL 语句与参数
@@ -154,14 +173,16 @@ class Database:
             counts[time.localtime(event_time).tm_hour] += 1
         return counts
 
-    def save_focus_record(self, session_id, start_time, end_time, target, warning_count, comment):
-        # 输入：会话 id、起止时间戳、目标文案、警告次数、人性化评语
+    def save_focus_record(
+        self, session_id, start_time, end_time, target, warning_count, care_count, comment
+    ):
+        # 输入：会话 id、起止时间戳、目标文案、警告次数、情绪关怀次数、人性化评语
         # 输出：True 表示保存成功，False 表示失败
         cursor = self._execute_write(
             "INSERT INTO focus_records "
-            "(session_id, start_time, end_time, target, warning_count, comment) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, start_time, end_time, target, warning_count, comment),
+            "(session_id, start_time, end_time, target, warning_count, care_count, comment) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (session_id, start_time, end_time, target, warning_count, care_count, comment),
         )
         return cursor is not None
 
@@ -170,7 +191,7 @@ class Database:
         # 输出：按开始时间倒序的专注汇总列表，每项为 dict
         try:
             rows = self.conn.execute(
-                "SELECT start_time, end_time, target, warning_count, comment "
+                "SELECT start_time, end_time, target, warning_count, care_count, comment "
                 "FROM focus_records ORDER BY start_time DESC LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -183,7 +204,8 @@ class Database:
                 "end_time": row[1],
                 "target": row[2],
                 "warning_count": row[3],
-                "comment": row[4],
+                "care_count": row[4],
+                "comment": row[5],
             }
             for row in rows
         ]
