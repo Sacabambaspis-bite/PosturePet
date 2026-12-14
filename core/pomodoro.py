@@ -77,15 +77,28 @@ class Pomodoro(QObject):
         self.tick.emit(self.remaining_seconds)
         return True
 
+    def skip_break(self):
+        # 输入：无
+        # 输出：True 表示已跳过休息并回到待机；False 表示当前不在休息阶段
+        if self.state != self.BREAKING:
+            return False
+        self.timer.stop()
+        self.remaining_seconds = self.focus_seconds
+        self._set_state(self.IDLE)
+        self.tick.emit(self.remaining_seconds)
+        return True
+
     def handle_posture_warning(self, posture_state=None):
         # 输入：姿态状态 posture_state（None 或 "WARNING"）
-        # 输出：无；专注中收到 WARNING 时暂停计时，并通知 UI 弹警告
+        # 输出：True 表示本次调用真正暂停了正在运行的计时；False 表示无需暂停或已暂停
         if posture_state is not None and posture_state != "WARNING":
-            return
+            return False
         if not self.is_focusing:
-            return
+            return False
+        was_running = self.timer.isActive()
         self.pause()
         self.warning_requested.emit()
+        return was_running
 
     def _set_state(self, state):
         # 输入：新状态 state

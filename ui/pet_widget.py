@@ -1,3 +1,4 @@
+import logging
 import random
 from pathlib import Path
 
@@ -15,6 +16,9 @@ from PyQt5.QtWidgets import (
 from ui.font_setup import current_font_family
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assests" / "gifs"
+
+# 气泡 / 情绪等高频调试信息走 logging，避免控制台 I/O 拖慢动画
+logger = logging.getLogger(__name__)
 
 # 状态到 GIF 的映射（项目素材目录实际名为 assests）
 # 警告 / 过近配置两组素材，每次触发随机挑选一组
@@ -66,6 +70,13 @@ BUBBLE_MIN_WIDTH = 160
 BUBBLE_LINE_SLACK = 6
 # 倒计时剩余时间气泡的字号（悬停/点击时展示），其余气泡沿用 BUBBLE_FONT_PX
 BUBBLE_TIME_FONT_PX = 50
+
+# 单击延迟窗口在系统双击间隔基础上的额外缓冲（毫秒）：
+# 单击需等到双击判定窗口结束后才执行，既避免与双击抢跑，也兼容不同系统的双击间隔差异
+SINGLE_CLICK_EXTRA_MS = 60
+
+# 拖拽桌宠时至少保留在屏幕内的可见像素，避免完全拖出后无法找回
+PET_VISIBLE_MARGIN = 40
 
 # 鼠标离开桌宠时随机展示的励志语（不连续重复）
 MOTIVATIONAL_QUOTES = [
@@ -193,6 +204,15 @@ class PetWidget(QWidget):
         self._earlier_timer.setSingleShot(True)
         self._earlier_timer.timeout.connect(self.clear_override)
 
+        # 单击延迟计时器：左键单击后先等待系统双击判定窗口（双击间隔 + 缓冲），
+        # 若期间没有双击才调出主界面，从而彻底区分单击与双击、避免重复触发
+        self._single_click_timer = QTimer(self)
+        self._single_click_timer.setSingleShot(True)
+        self._single_click_timer.setInterval(
+            QApplication.doubleClickInterval() + SINGLE_CLICK_EXTRA_MS
+        )
+        self._single_click_timer.timeout.connect(self._on_pet_single_click)
+
         # 预热 start 与全部 idle 动效：解码全部帧并缓存，避免首次/切换时加载延迟
         self._preload_movies()
         # 默认立即进入 idle 并展示初始帧（_posture_state 初始为 None，确保本次加载生效）
@@ -208,13 +228,17 @@ class PetWidget(QWidget):
         self.bubble.raise_()
         # 再次触发时重置计时器，保证从最新一次开始重新计时
         self.bubble_timer.start(BUBBLE_DURATION_MS)
-        print(
-            f"[气泡] 显示：{text} 位置=({self.bubble.x()}, {self.bubble.y()}) "
-            f"尺寸={self.bubble.width()}x{self.bubble.height()} "
-            f"文字区={self.bubble_label.width()}x{self.bubble_label.height()} "
-            f"桌宠宽度={self.width()}"
+        logger.debug(
+            "气泡显示：%s 位置=(%s, %s) 尺寸=%sx%s 文字区=%sx%s 桌宠宽度=%s",
+            text,
+            self.bubble.x(),
+            self.bubble.y(),
+            self.bubble.width(),
+            self.bubble.height(),
+            self.bubble_label.width(),
+            self.bubble_label.height(),
+            self.width(),
         )
-
     def _apply_bubble_font(self, font_px):
         # 输入：字号 font_px
         # 输出：无；统一使用荆南麦圆体（回退系统字体），按指定字号重设气泡字体
@@ -224,13 +248,28 @@ class PetWidget(QWidget):
 
     def _move_bubble(self):
         # 输入：无
-        # 输出：无；按桌宠当前位置重新计算气泡位置（悬浮在正上方居中）
+        # 输出：无；气泡悬浮在桌宠正上方，并约束在当前屏幕可用区域内
         top_center = self.mapToGlobal(QPoint(self.width() // 2, 0))
         # 容器上下各含投影边距，视觉上的气泡底部仍停在桌宠上方 BUBBLE_GAP 处
-        self.bubble.move(
-            top_center.x() - self.bubble.width() // 2,
-            top_center.y() - self.bubble.height() - BUBBLE_GAP + BUBBLE_SHADOW_MARGIN,
-        )
+        x = top_center.x() - self.bubble.width() // 2
+        y = top_center.y() - self.bubble.height() - BUBBLE_GAP + BUBBLE_SHADOW_MARGIN
+
+        # 以桌宠中心所在屏幕为基准（多显示器 / 不同 DPI），取可用区域做边界约束
+        screen = None
+        if hasattr(QApplication, "screenAt"):
+            screen = QApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            # 上方空间不足时翻转到桌宠下方，避免气泡被屏幕顶部裁掉
+            if y < area.top():
+                bottom = self.mapToGlobal(QPoint(0, self.height())).y()
+                y = bottom + BUBBLE_GAP - BUBBLE_SHADOW_MARGIN
+            # 左右 / 底部兜底，保证整块气泡落在可用区域内
+            x = max(area.left(), min(x, area.right() - self.bubble.width() + 1))
+            y = max(area.top(), min(y, area.bottom() - self.bubble.height() + 1))
+        self.bubble.move(x, y)
 
     def moveEvent(self, event):
         # 输入：窗口移动事件 event
@@ -288,7 +327,7 @@ class PetWidget(QWidget):
         self._emotion_state = state
         # 情绪关怀优先级低于姿态警告；任务庆祝期间也不打断
         if self._posture_state in ("WARNING", "TOO_CLOSE") or self._override_state is not None:
-            print(f"[气泡] 情绪关怀 {state} 被姿态状态 {self._posture_state} 静默")
+            logger.debug("情绪关怀 %s 被姿态状态 %s 静默", state, self._posture_state)
             return False
         self._refresh_display()
         self.show_bubble(EMOTION_BUBBLES[state])
@@ -580,23 +619,59 @@ class PetWidget(QWidget):
                 moved = event.globalPos() - self._press_pos
                 if moved.manhattanLength() > QApplication.startDragDistance():
                     self._drag_moved = True
-            self.move(event.globalPos() - self.drag_offset)
+            target = event.globalPos() - self.drag_offset
+            self.move(self._clamp_to_screen(target, event.globalPos()))
             event.accept()
+
+    def _clamp_to_screen(self, target, cursor_pos):
+        # 输入：目标位置 target、鼠标全局位置 cursor_pos
+        # 输出：限制后的位置；在鼠标所在屏幕内至少保留 PET_VISIBLE_MARGIN 像素可见
+        screen = None
+        if hasattr(QApplication, "screenAt"):
+            screen = QApplication.screenAt(cursor_pos)
+        if screen is None:
+            screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return target
+        area = screen.availableGeometry()
+        min_x = area.left() - self.width() + PET_VISIBLE_MARGIN
+        max_x = area.right() - PET_VISIBLE_MARGIN
+        min_y = area.top() - self.height() + PET_VISIBLE_MARGIN
+        max_y = area.bottom() - PET_VISIBLE_MARGIN
+        return QPoint(
+            max(min_x, min(target.x(), max_x)),
+            max(min_y, min(target.y(), max_y)),
+        )
 
     def mouseReleaseEvent(self, event):
         # 输入：鼠标释放事件 event
-        # 输出：无；左键未拖动则视为点击，触发 idle 切换（计时中不响应）
+        # 输出：无；左键未拖动则挂起一次单击，等双击判定窗口结束后再调出主界面
         if event.button() == Qt.LeftButton:
             if (not self._drag_moved and self._press_pos is not None
                     and (event.globalPos() - self._press_pos).manhattanLength()
                     <= QApplication.startDragDistance()):
-                self._on_pet_clicked()
+                # 不立即执行：若随后发生双击，会取消该计时器，避免单击/双击互相干扰
+                self._single_click_timer.start()
             self.drag_offset = None
             self._press_pos = None
             self._drag_moved = False
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        # 输入：鼠标双击事件 event
+        # 输出：无；左键双击切换皮肤（沿用原单击的完整判定逻辑），并取消待执行的单击
+        if event.button() != Qt.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
+        self._single_click_timer.stop()
+        self._on_pet_clicked()
+        # 双击后紧接的释放事件不再视为单击，清空按下状态
+        self.drag_offset = None
+        self._press_pos = None
+        self._drag_moved = False
+        event.accept()
 
     def enterEvent(self, event):
         # 输入：鼠标进入事件 event
@@ -616,7 +691,7 @@ class PetWidget(QWidget):
 
     def _on_pet_clicked(self):
         # 输入：无
-        # 输出：无；计时中点击弹出剩余时间气泡；未计时且常态 idle 时循环切换 idle
+        # 输出：无；左键双击：计时中弹出剩余时间气泡；未计时且常态 idle 时循环切换皮肤
         # 姿态警告/情绪关怀/庆祝覆盖期间也不打断，避免状态错乱
         if self._timing_active:
             self._show_time_bubble()
@@ -627,3 +702,8 @@ class PetWidget(QWidget):
             return
         self._idle_index = (self._idle_index + 1) % len(IDLE_GIFS)
         self._refresh_display()
+
+    def _on_pet_single_click(self):
+        # 输入：无
+        # 输出：无；左键单击（双击判定窗口结束后）调出主界面
+        self.open_main_window.emit()
