@@ -1,5 +1,6 @@
 import sqlite3
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # 数据库文件与模块同目录，全部数据留在本地，不上传任何服务器
@@ -62,6 +63,14 @@ class Database:
                 minutes INTEGER,
                 completed INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_baseline (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                head_forward REAL NOT NULL,
+                spine_angle REAL NOT NULL,
+                face_width REAL NOT NULL,
+                updated_at REAL NOT NULL
             );
             """
         )
@@ -209,6 +218,132 @@ class Database:
             }
             for row in rows
         ]
+
+    # 日志页支持的时间维度
+    PERIOD_TYPES = ("day", "week", "month")
+
+    def _period_bounds(self, period_type, reference=None):
+        # 输入：时间维度 period_type（'day' / 'week' / 'month'）、参考时间戳 reference（秒，默认当前）
+        # 输出：(当前周期起始, 当前周期结束, 上一周期起始, 上一周期结束)，均为时间戳（秒）
+        if period_type not in self.PERIOD_TYPES:
+            raise ValueError(f"未知的时间维度：{period_type}")
+        now = datetime.fromtimestamp(reference if reference is not None else time.time())
+        if period_type == "day":
+            current_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            next_start = current_start + timedelta(days=1)
+            prev_start = current_start - timedelta(days=1)
+        elif period_type == "week":
+            # 以周一 00:00 作为一周的起点
+            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            current_start = day_start - timedelta(days=day_start.weekday())
+            next_start = current_start + timedelta(days=7)
+            prev_start = current_start - timedelta(days=7)
+        else:
+            # 自然月：1 号 00:00 到下个月 1 号 00:00
+            current_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            if current_start.month == 12:
+                next_start = current_start.replace(year=current_start.year + 1, month=1)
+                prev_start = current_start.replace(month=11)
+            else:
+                next_start = current_start.replace(month=current_start.month + 1)
+                if current_start.month == 1:
+                    prev_start = current_start.replace(year=current_start.year - 1, month=12)
+                else:
+                    prev_start = current_start.replace(month=current_start.month - 1)
+        return (
+            current_start.timestamp(),
+            next_start.timestamp(),
+            prev_start.timestamp(),
+            current_start.timestamp(),
+        )
+
+    def _summarize_period(self, start, end):
+        # 输入：统计区间起始 start、结束 end（时间戳，秒；左闭右开）
+        # 输出：dict，包含专注次数 count、总时长 duration_minutes、总警告次数 warnings
+        try:
+            row = self.conn.execute(
+                "SELECT COUNT(*), "
+                "COALESCE(SUM(MAX(end_time - start_time, 0)), 0), "
+                "COALESCE(SUM(warning_count), 0) "
+                "FROM focus_records WHERE start_time >= ? AND start_time < ?",
+                (start, end),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            print(f"数据库读取失败：{exc}")
+            return {"count": 0, "duration_minutes": 0.0, "warnings": 0}
+        return {
+            "count": int(row[0] or 0),
+            "duration_minutes": float(row[1] or 0) / 60.0,
+            "warnings": int(row[2] or 0),
+        }
+
+    def get_period_summary(self, period_type):
+        # 输入：时间维度 period_type（'day' / 'week' / 'month'）
+        # 输出：当前周期的统计 dict（count / duration_minutes / warnings）
+        start, end, _, _ = self._period_bounds(period_type)
+        return self._summarize_period(start, end)
+
+    def get_previous_period_summary(self, period_type):
+        # 输入：时间维度 period_type（'day' / 'week' / 'month'）
+        # 输出：上一周期（昨天 / 上周 / 上个月）的统计 dict，用于生成对比文案
+        _, _, prev_start, prev_end = self._period_bounds(period_type)
+        return self._summarize_period(prev_start, prev_end)
+
+    def get_period_records(self, period_type, limit=200):
+        # 输入：时间维度 period_type（'day' / 'week' / 'month'）、最多返回条数 limit
+        # 输出：该时间段内按开始时间倒序的专注记录列表，每项为 dict
+        start, end, _, _ = self._period_bounds(period_type)
+        try:
+            rows = self.conn.execute(
+                "SELECT start_time, end_time, target, warning_count, care_count, comment "
+                "FROM focus_records WHERE start_time >= ? AND start_time < ? "
+                "ORDER BY start_time DESC LIMIT ?",
+                (start, end, limit),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            print(f"数据库读取失败：{exc}")
+            return []
+        return [
+            {
+                "start_time": row[0],
+                "end_time": row[1],
+                "target": row[2],
+                "warning_count": row[3],
+                "care_count": row[4],
+                "comment": row[5],
+            }
+            for row in rows
+        ]
+
+    def get_baseline(self):
+        # 输入：无
+        # 输出：基线 dict（head_forward / spine_angle / face_width）；无记录返回 None
+        try:
+            row = self.conn.execute(
+                "SELECT head_forward, spine_angle, face_width FROM user_baseline "
+                "WHERE id = 1"
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            print(f"数据库读取失败：{exc}")
+            return None
+        if row is None:
+            return None
+        return {
+            "head_forward": float(row[0]),
+            "spine_angle": float(row[1]),
+            "face_width": float(row[2]),
+        }
+
+    def save_baseline(self, head, spine, face):
+        # 输入：校准得到的头部前伸 head、脊柱角度 spine、面部宽度占比 face
+        # 输出：True 表示保存成功；表内固定只有一行（id = 1），重复校准直接覆盖
+        cursor = self._execute_write(
+            "INSERT OR REPLACE INTO user_baseline "
+            "(id, head_forward, spine_angle, face_width, updated_at) "
+            "VALUES (1, ?, ?, ?, ?)",
+            (float(head), float(spine), float(face), time.time()),
+        )
+        return cursor is not None
 
     def add_todo(self, text, minutes=None):
         # 输入：待办内容 text、任务时长 minutes（None 表示未设置）

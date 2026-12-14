@@ -31,7 +31,9 @@ def main():
         return
 
     detector = PoseDetector()
-    state_machine = PostureStateMachine()
+    # 本地校准基线：与正式流程一致，仅作为演示，不写数据库
+    baseline = dict(config.DEFAULT_BASELINE)
+    state_machine = PostureStateMachine(baseline)
     previous_state = PostureStateMachine.NORMAL
 
     calibrating = False
@@ -57,20 +59,21 @@ def main():
             calib_samples += 1
 
         if calibrating and calib_samples >= CALIBRATION_FRAMES:
-            config.BASELINE_HEAD = calib_sum_head / calib_samples
-            config.BASELINE_SPINE = calib_sum_spine / calib_samples
+            baseline["head_forward"] = calib_sum_head / calib_samples
+            baseline["spine_angle"] = calib_sum_spine / calib_samples
+            state_machine.set_baseline(baseline)
             calibrating = False
             notice_frames = CALIBRATION_NOTICE_FRAMES
-            print(f"校准完成：BASELINE_HEAD={config.BASELINE_HEAD:.2f}, "
-                  f"BASELINE_SPINE={config.BASELINE_SPINE:.2f}")
+            print(f"校准完成：head={baseline['head_forward']:.2f}, "
+                  f"spine={baseline['spine_angle']:.2f}")
 
         head_forward = result["head_forward"]
         spine_angle = result["spine_angle"]
-        head_offset = head_forward - config.BASELINE_HEAD
-        spine_offset = spine_angle - config.BASELINE_SPINE
+        head_offset = head_forward - baseline["head_forward"]
+        spine_offset = spine_angle - baseline["spine_angle"]
 
         # 状态机：偏差持续超过阈值一段时间后进入 WARNING
-        state = state_machine.update(head_offset, spine_offset, time.time())
+        state = state_machine.update(head_forward, spine_angle, time.time(), baseline)
         if state == PostureStateMachine.WARNING and previous_state != PostureStateMachine.WARNING:
             print("姿态不良，请坐直")
         previous_state = state
@@ -85,7 +88,7 @@ def main():
         cv2.putText(frame, f"spine_angle: {spine_angle:.2f}  offset: {spine_offset:+.2f}",
                     (20, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.7, TEXT_COLOR, 2)
         cv2.putText(frame,
-                    f"baseline  head: {config.BASELINE_HEAD:.2f}  spine: {config.BASELINE_SPINE:.2f}",
+                    f"baseline  head: {baseline['head_forward']:.2f}  spine: {baseline['spine_angle']:.2f}",
                     (20, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.7, BASELINE_COLOR, 2)
 
         if calibrating:

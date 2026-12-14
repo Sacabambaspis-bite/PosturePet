@@ -31,9 +31,12 @@ FONT_FILE = resource_path(FONT_FILE_NAME)
 # 姿态平滑：滑动窗口帧数
 SMOOTHING_WINDOW_SIZE = 15
 
-# 基线值（测试环境下的绝对基线，运行时也会被校准流程覆盖）
-BASELINE_HEAD = 0.28
-BASELINE_SPINE = 0.0
+# 校准基线的默认回退值：首次启动数据库无记录时暂用，并会强制弹出校准向导
+DEFAULT_BASELINE = {
+    "head_forward": 0.28,
+    "spine_angle": 0.0,
+    "face_width": 0.0,
+}
 
 # 报警阈值（达到这个偏移量就认为姿态不良）
 THRESHOLD_HEAD = 0.05  # 头前伸偏差大于 0.05
@@ -41,6 +44,16 @@ THRESHOLD_SPINE = 1.5  # 脊柱角度偏差大于 1.5 度
 
 # 持续触发时间（秒）
 WARNING_DURATION = 2.0
+
+# 警告冷却锁：任一 WARNING 类状态（坐姿警告 / 离屏过近）消失后，
+# 桌宠强制回到 NORMAL 并锁定该时长（秒），期间屏蔽一切状态切换请求
+WARNING_COOLDOWN_SECONDS = 10.0
+
+# 用户离开 / 回归判定（秒）
+# 连续该时长未检测到有效人脸（面部宽度为 0）判定为用户离开
+USER_AWAY_TIMEOUT = 15.0
+# 离开后重新检测到人脸，需连续稳定出现该时长（防抖）才提示回归
+USER_RETURN_DEBOUNCE = 10.0
 
 # 番茄钟时长（分钟）
 POMODORO_FOCUS_MINUTES = 25
