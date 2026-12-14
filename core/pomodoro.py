@@ -14,6 +14,8 @@ class Pomodoro(QObject):
     tick = pyqtSignal(int)
     # 状态变化时发送（IDLE / FOCUSING / BREAKING）
     state_changed = pyqtSignal(str)
+    # 计时启动瞬间发出（与 timer.start 同一调用栈），用于同步触发启动动效/音效
+    focus_started = pyqtSignal()
     # 预留接口：专注中收到不良姿态提醒时发出，UI 层可据此弹出警告
     warning_requested = pyqtSignal()
 
@@ -42,6 +44,8 @@ class Pomodoro(QObject):
         self._set_state(self.FOCUSING)
         self.timer.start()
         self.tick.emit(self.remaining_seconds)
+        # 与计时启动同一调用栈内同步发出，确保动效/音效触发时机与计时完全一致
+        self.focus_started.emit()
 
     def pause(self):
         # 输入：无

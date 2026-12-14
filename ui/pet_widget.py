@@ -1,8 +1,10 @@
+import random
 from pathlib import Path
 
 from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QMovie
 from PyQt5.QtWidgets import (
+    QApplication,
     QGraphicsDropShadowEffect,
     QLabel,
     QLayout,
@@ -15,11 +17,32 @@ from ui.font_setup import current_font_family
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assests" / "gifs"
 
 # 状态到 GIF 的映射（项目素材目录实际名为 assests）
+# 警告 / 过近配置两组素材，每次触发随机挑选一组
 GIF_PATHS = {
     "NORMAL": ASSETS_DIR / "idle-1.GIF",
-    "WARNING": ASSETS_DIR / "warning.GIF",
-    "TOO_CLOSE": ASSETS_DIR / "too_close.gif",
+    "WARNING": (ASSETS_DIR / "warning-1.GIF", ASSETS_DIR / "warning-2.GIF"),
+    "TOO_CLOSE": (ASSETS_DIR / "too_close-1.GIF", ASSETS_DIR / "too_close-2.GIF"),
+    "TIRED": ASSETS_DIR / "tired.GIF",
+    "ANXIOUS": ASSETS_DIR / "anxious.GIF",
+    "TASK_DONE_1": ASSETS_DIR / "Task_Completed1.GIF",
+    "TASK_DONE_2": ASSETS_DIR / "Task_Completed2.GIF",
+    "EARLIER": ASSETS_DIR / "earlier.GIF",
+    "START": ASSETS_DIR / "start.GIF",
 }
+
+# 只完整播放一遍、播完自动回到常态的动效状态
+SINGLE_PLAY_STATES = {"START"}
+
+# 待机 idle 动效序列：未计时时点击桌宠按此顺序循环切换
+IDLE_GIFS = (
+    ASSETS_DIR / "idle-1.GIF",
+    ASSETS_DIR / "idle-2.GIF",
+    ASSETS_DIR / "idle-3.GIF",
+    ASSETS_DIR / "idle-4.GIF",
+)
+
+# 提前完成时展示 earlier.gif 的时长（毫秒）
+EARLIER_DISPLAY_MS = 5000
 
 # 情绪状态对应的关怀文案
 EMOTION_BUBBLES = {
@@ -41,6 +64,20 @@ BUBBLE_PADDING_Y = 12
 BUBBLE_MIN_WIDTH = 160
 # 单行排版的额外余量（像素），避免字体度量取整导致标点被挤到下一行
 BUBBLE_LINE_SLACK = 6
+# 倒计时剩余时间气泡的字号（悬停/点击时展示），其余气泡沿用 BUBBLE_FONT_PX
+BUBBLE_TIME_FONT_PX = 50
+
+# 鼠标离开桌宠时随机展示的励志语（不连续重复）
+MOTIVATIONAL_QUOTES = [
+    "加油，胜利近在眼前",
+    "路虽远，行则将至；事虽难，做则必成",
+    "循此苦旅，以达繁星",
+    "专注当下，未来可期",
+    "每一次坚持，都在雕刻更好的自己",
+    "慢慢来，比较快",
+    "今日之我，已胜昨日之我",
+    "乾坤未定，你我皆是黑马",
+]
 
 
 class PetWidget(QWidget):
@@ -121,16 +158,50 @@ class PetWidget(QWidget):
 
         self.movie = None
         self.current_state = None
+        # 姿态状态、情绪状态与临时覆盖状态（任务完成/提前完成）
+        # 初始置 None，确保构造末尾 set_state("NORMAL") 真正触发 idle 加载
+        self._posture_state = None
+        self._emotion_state = "NORMAL"
+        self._override_state = None
+        # 警告/过近状态随机选中的 GIF 及其归属状态
+        self._posture_gif = None
+        self._posture_gif_state = None
+        self._current_gif_path = None
+        # 预热动效缓存（按 GIF 路径索引），复用已解码实例消除首次/切换播放延迟
+        self._movie_cache = {}
+        self._start_prev_frame = -1
+        # 计时进行中标志：True 时点击桌宠不触发 idle 切换
+        self._timing_active = False
+        # 当前待机 idle 序号（对应 IDLE_GIFS 下标），点击时循环递增
+        self._idle_index = 0
+        # 鼠标按下位置与是否已拖动：用于区分“点击”与“拖拽”
+        self._press_pos = None
+        self._drag_moved = False
+        # 倒计时剩余秒数（由番茄钟 tick 同步），悬停时实时展示
+        self._remaining_seconds = 0
+        # 鼠标是否悬停在桌宠上
+        self._hovered = False
+        # 上一条展示的励志语，避免连续重复
+        self._last_quote = None
         self.drag_offset = None
         # 桌宠缩放百分比与 GIF 原始尺寸，用于按比例 resize
         self.scale_percent = 100
         self._base_size = QSize(0, 0)
 
+        # 提前完成动图的自动收起计时器
+        self._earlier_timer = QTimer(self)
+        self._earlier_timer.setSingleShot(True)
+        self._earlier_timer.timeout.connect(self.clear_override)
+
+        # 预热 start 与全部 idle 动效：解码全部帧并缓存，避免首次/切换时加载延迟
+        self._preload_movies()
+        # 默认立即进入 idle 并展示初始帧（_posture_state 初始为 None，确保本次加载生效）
         self.set_state("NORMAL")
 
-    def show_bubble(self, text):
-        # 输入：气泡文本 text
+    def show_bubble(self, text, font_px=BUBBLE_FONT_PX):
+        # 输入：气泡文本 text、字号 font_px（默认与警告气泡一致）
         # 输出：无；在桌宠上方显示气泡，超时后自动隐藏
+        self._apply_bubble_font(font_px)
         self._layout_bubble(text)
         self._move_bubble()
         self.bubble.show()
@@ -143,6 +214,13 @@ class PetWidget(QWidget):
             f"文字区={self.bubble_label.width()}x{self.bubble_label.height()} "
             f"桌宠宽度={self.width()}"
         )
+
+    def _apply_bubble_font(self, font_px):
+        # 输入：字号 font_px
+        # 输出：无；统一使用荆南麦圆体（回退系统字体），按指定字号重设气泡字体
+        font = QFont(current_font_family())
+        font.setPixelSize(font_px)
+        self.bubble_label.setFont(font)
 
     def _move_bubble(self):
         # 输入：无
@@ -200,33 +278,243 @@ class PetWidget(QWidget):
     def handle_emotion_care(self, state):
         # 输入：情绪状态 state（NORMAL / TIRED / ANXIOUS）
         # 输出：True 表示气泡已弹出，False 表示忽略或静默
-        text = EMOTION_BUBBLES.get(state)
-        if text is None:
+        if state not in EMOTION_BUBBLES:
+            # 恢复 NORMAL：若当前没有姿态警告/庆祝，回到对应动图
+            if state != self._emotion_state:
+                self._emotion_state = state
+                self._refresh_display()
             return False
-        # 情绪关怀优先级低于姿态警告：正在警告或离屏过近时静默
-        if self.current_state in ("WARNING", "TOO_CLOSE"):
-            print(f"[气泡] 情绪关怀 {state} 被姿态状态 {self.current_state} 静默")
+
+        self._emotion_state = state
+        # 情绪关怀优先级低于姿态警告；任务庆祝期间也不打断
+        if self._posture_state in ("WARNING", "TOO_CLOSE") or self._override_state is not None:
+            print(f"[气泡] 情绪关怀 {state} 被姿态状态 {self._posture_state} 静默")
             return False
-        self.show_bubble(text)
+        self._refresh_display()
+        self.show_bubble(EMOTION_BUBBLES[state])
         return True
 
-    def set_state(self, state):
-        # 输入：状态名 state（"NORMAL" / "WARNING" / "TOO_CLOSE"）
-        # 输出：无；状态未变化时直接返回，不重新加载 GIF
-        if state == self.current_state:
-            return
+    def reset_emotion(self):
+        # 输入：无
+        # 输出：无；关闭坐姿识别时清空情绪动图，避免停留在关怀画面
+        self._emotion_state = "NORMAL"
+        self._refresh_display()
 
-        gif_path = GIF_PATHS.get(state)
+    def set_state(self, state):
+        # 输入：姿态/距离状态 state（"NORMAL" / "WARNING" / "TOO_CLOSE"）
+        # 输出：无；状态未变化时直接返回，避免重复随机与重载 GIF
+        if state == self._posture_state:
+            return
+        self._posture_state = state
+        self._refresh_display()
+
+    def set_timing_active(self, active):
+        # 输入：是否处于计时中 active
+        # 输出：无；计时中点击桌宠不触发 idle 切换，保持当前动画不变
+        self._timing_active = bool(active)
+
+    def set_remaining_time(self, seconds):
+        # 输入：番茄钟剩余秒数 seconds
+        # 输出：无；同步剩余时间，悬停中时实时刷新时间气泡
+        self._remaining_seconds = int(seconds)
+        # 鼠标悬停且计时激活时，每秒刷新气泡内的剩余时间，保证显示为“当前”值
+        if self._hovered and self._timing_active:
+            self._show_time_bubble()
+
+    def _format_remaining(self):
+        # 输入：无
+        # 输出：剩余时间的 MM:SS 文本
+        total = max(self._remaining_seconds, 0)
+        return f"{total // 60:02d}:{total % 60:02d}"
+
+    def _show_time_bubble(self):
+        # 输入：无
+        # 输出：无；计时中在桌宠上方弹出剩余时间气泡（50px）
+        if not self._timing_active:
+            return
+        self.show_bubble(self._format_remaining(), font_px=BUBBLE_TIME_FONT_PX)
+
+    def _show_quote_bubble(self):
+        # 输入：无
+        # 输出：无；计时中鼠标离开时随机弹出励志语气泡（字号与警告气泡一致）
+        if not self._timing_active:
+            return
+        self.show_bubble(self._pick_quote(), font_px=BUBBLE_FONT_PX)
+
+    def _pick_quote(self):
+        # 输入：无
+        # 输出：一条励志语，保证不与上一条连续重复
+        if len(MOTIVATIONAL_QUOTES) <= 1:
+            return MOTIVATIONAL_QUOTES[0]
+        candidates = [q for q in MOTIVATIONAL_QUOTES if q != self._last_quote]
+        quote = random.choice(candidates)
+        self._last_quote = quote
+        return quote
+
+    def show_start(self):
+        # 输入：无
+        # 输出：无；计时启动时完整播放一遍 start.GIF，播完自动回到常态
+        self._earlier_timer.stop()
+        self._override_state = "START"
+        self._start_prev_frame = -1
+        self._refresh_display()
+        # 资源加载失败时不卡在 START 状态，直接恢复常态
+        if self.current_state != "START":
+            self._override_state = None
+            self._refresh_display()
+
+    def start_task_completed(self):
+        # 输入：无
+        # 输出：无；正常完成任务时先展示第一段动图
+        self._earlier_timer.stop()
+        self._override_state = "TASK_DONE_1"
+        self._refresh_display()
+
+    def show_completion_second_half(self):
+        # 输入：无
+        # 输出：无；视频播放到一半时切换为第二段完成动图
+        if self._override_state == "TASK_DONE_1":
+            self._override_state = "TASK_DONE_2"
+            self._refresh_display()
+
+    def show_earlier(self):
+        # 输入：无
+        # 输出：无；提前完成任务仅展示 earlier.gif，不播放音效
+        self._earlier_timer.stop()
+        self._override_state = "EARLIER"
+        self._refresh_display()
+        self._earlier_timer.start(EARLIER_DISPLAY_MS)
+
+    def clear_override(self):
+        # 输入：无
+        # 输出：无；庆祝/提前完成结束后恢复到姿态或情绪动图
+        if self._override_state is None:
+            return
+        self._override_state = None
+        self._refresh_display()
+
+    def _pick_gif(self, state):
+        # 输入：状态 state
+        # 输出：该状态对应的 GIF 路径；两组素材时等概率随机选择
+        path = GIF_PATHS.get(state)
+        if isinstance(path, (tuple, list)):
+            return random.choice(path)
+        return path
+
+    def _preload_movies(self):
+        # 输入：无
+        # 输出：无；预热单次播放动效（start）与全部 idle 动效，解码全部帧后缓存复用
+        self._preload_one("START", GIF_PATHS.get("START"), single_play=True)
+        for idx, path in enumerate(IDLE_GIFS):
+            self._preload_one(f"IDLE_{idx + 1}", path, single_play=False)
+
+    def _preload_one(self, key, path, single_play):
+        # 输入：缓存标识 key、动效路径 path、是否单次播放 single_play
+        # 输出：无；解码全部帧并按路径缓存，失败不影响运行时按需加载
+        if path is None or not Path(path).exists():
+            print(f"[预加载] 动效不存在：{path}")
+            return
+        try:
+            movie = QMovie(str(path))
+            movie.setCacheMode(QMovie.CacheAll)
+            movie.jumpToFrame(0)
+            count = movie.frameCount()
+            for _ in range(max(count, 1)):
+                movie.jumpToNextFrame()
+            movie.stop()
+            movie.jumpToFrame(0)
+            if single_play:
+                # start.GIF 自带无限循环（loopCount=-1）：靠帧回绕判定播完；
+                # 若素材本身只播放一次，则靠 finished 信号兜底
+                movie.frameChanged.connect(self._on_start_frame)
+                movie.finished.connect(self._on_start_finished)
+            else:
+                # 待机动效循环播放
+                movie.finished.connect(movie.start)
+            self._movie_cache[str(path)] = movie
+        except Exception as exc:
+            print(f"[预加载] {key} 动效预热失败：{exc}")
+
+    def _on_start_frame(self, frame_no):
+        # 输入：当前帧号 frame_no
+        # 输出：无；检测到帧回绕即表示 start 动效完整播放了一遍
+        if self._override_state != "START":
+            return
+        if self._start_prev_frame >= 0 and frame_no <= self._start_prev_frame:
+            self._start_prev_frame = frame_no
+            self.clear_override()
+            return
+        self._start_prev_frame = frame_no
+
+    def _on_start_finished(self):
+        # 输入：无
+        # 输出：无；素材本身只播放一次（loopCount>=0）时的兜底收尾
+        if self._override_state == "START":
+            self.clear_override()
+
+    def _refresh_display(self):
+        # 输入：无
+        # 输出：无；按“任务庆祝 > 姿态警告 > 情绪关怀 > 正常”的优先级选择 GIF
+        if self._posture_state not in ("WARNING", "TOO_CLOSE"):
+            self._posture_gif = None
+            self._posture_gif_state = None
+
+        if self._override_state is not None:
+            state = self._override_state
+            gif_path = GIF_PATHS[state]
+        elif self._posture_state in ("WARNING", "TOO_CLOSE"):
+            state = self._posture_state
+            if self._posture_gif_state != state:
+                # 每次进入警告/过近状态重新随机一次
+                self._posture_gif = self._pick_gif(state)
+                self._posture_gif_state = state
+            gif_path = self._posture_gif
+        elif self._emotion_state in ("TIRED", "ANXIOUS"):
+            state = self._emotion_state
+            gif_path = GIF_PATHS[state]
+        else:
+            state = "NORMAL"
+            gif_path = IDLE_GIFS[self._idle_index]
+
+        self._load_gif(state, gif_path)
+
+    def _load_gif(self, state, gif_path):
+        # 输入：状态 state、GIF 路径 gif_path
+        # 输出：无；加载并循环播放 GIF，更新窗口尺寸
         if gif_path is None:
             print(f"未知状态：{state}")
             return
+        gif_path = Path(gif_path)
         if not gif_path.exists():
-            if state == "TOO_CLOSE":
-                # 独立素材缺失时复用警告图
-                gif_path = GIF_PATHS["WARNING"]
+            if state in ("WARNING", "TOO_CLOSE"):
+                gif_path = GIF_PATHS["WARNING"][0]
             else:
                 print(f"GIF 文件不存在：{gif_path}")
                 return
+
+        # 复用预热好的 QMovie（start / idle），避免首次/切换播放的解码延迟
+        cached = self._movie_cache.get(str(gif_path))
+        if cached is not None:
+            if self.movie is not None and self.movie is not cached:
+                self.movie.stop()
+            cached.stop()
+            cached.jumpToFrame(0)
+            if self.movie is not cached:
+                frame_size = cached.currentPixmap().size()
+                if not frame_size.isEmpty():
+                    self._base_size = frame_size
+                    self._apply_scale()
+                self.label.setMovie(cached)
+            self.movie = cached
+            self.movie.start()
+            self._current_gif_path = gif_path
+            self.current_state = state
+            return
+
+        # 同一张图无需重复加载，避免动图从头播放造成闪烁
+        if self._current_gif_path == gif_path and self.movie is not None:
+            self.current_state = state
+            return
 
         if self.movie is not None:
             self.movie.stop()
@@ -242,9 +530,15 @@ class PetWidget(QWidget):
             self._apply_scale()
 
         self.label.setMovie(self.movie)
-        # 播完自动重播，实现无限循环
-        self.movie.finished.connect(self.movie.start)
+        if state in SINGLE_PLAY_STATES:
+            # 单次播放：无限循环素材靠帧回绕判定，有限循环素材靠 finished 兜底
+            self.movie.frameChanged.connect(self._on_start_frame)
+            self.movie.finished.connect(self._on_start_finished)
+        else:
+            # 播完自动重播，实现无限循环
+            self.movie.finished.connect(self.movie.start)
         self.movie.start()
+        self._current_gif_path = gif_path
         self.current_state = state
 
     def set_scale_percent(self, percent):
@@ -267,18 +561,69 @@ class PetWidget(QWidget):
 
     def mousePressEvent(self, event):
         # 输入：鼠标按下事件 event
-        # 输出：无；右键请求打开主窗口，左键记录拖拽偏移
+        # 输出：无；右键请求打开主窗口，左键记录拖拽偏移与按下位置
         if event.button() == Qt.RightButton:
             self.open_main_window.emit()
             event.accept()
             return
         if event.button() == Qt.LeftButton:
             self.drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+            self._press_pos = event.globalPos()
+            self._drag_moved = False
             event.accept()
 
     def mouseMoveEvent(self, event):
         # 输入：鼠标移动事件 event
-        # 输出：无；按住左键时跟随鼠标移动窗口
+        # 输出：无；按住左键时跟随鼠标移动窗口，移动超过阈值则标记为拖拽
         if self.drag_offset is not None and event.buttons() & Qt.LeftButton:
+            if self._press_pos is not None and not self._drag_moved:
+                moved = event.globalPos() - self._press_pos
+                if moved.manhattanLength() > QApplication.startDragDistance():
+                    self._drag_moved = True
             self.move(event.globalPos() - self.drag_offset)
             event.accept()
+
+    def mouseReleaseEvent(self, event):
+        # 输入：鼠标释放事件 event
+        # 输出：无；左键未拖动则视为点击，触发 idle 切换（计时中不响应）
+        if event.button() == Qt.LeftButton:
+            if (not self._drag_moved and self._press_pos is not None
+                    and (event.globalPos() - self._press_pos).manhattanLength()
+                    <= QApplication.startDragDistance()):
+                self._on_pet_clicked()
+            self.drag_offset = None
+            self._press_pos = None
+            self._drag_moved = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def enterEvent(self, event):
+        # 输入：鼠标进入事件 event
+        # 输出：无；计时中悬停到桌宠上，立即弹出剩余时间气泡
+        super().enterEvent(event)
+        self._hovered = True
+        if self._timing_active:
+            self._show_time_bubble()
+
+    def leaveEvent(self, event):
+        # 输入：鼠标离开事件 event
+        # 输出：无；仅计时激活时，鼠标离开后随机弹出励志语气泡
+        super().leaveEvent(event)
+        self._hovered = False
+        if self._timing_active:
+            self._show_quote_bubble()
+
+    def _on_pet_clicked(self):
+        # 输入：无
+        # 输出：无；计时中点击弹出剩余时间气泡；未计时且常态 idle 时循环切换 idle
+        # 姿态警告/情绪关怀/庆祝覆盖期间也不打断，避免状态错乱
+        if self._timing_active:
+            self._show_time_bubble()
+            return
+        if self._override_state is not None:
+            return
+        if self._posture_state != "NORMAL" or self._emotion_state != "NORMAL":
+            return
+        self._idle_index = (self._idle_index + 1) % len(IDLE_GIFS)
+        self._refresh_display()

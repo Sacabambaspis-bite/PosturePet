@@ -58,7 +58,7 @@ QLabel#valueLabel {
     color: #5A6B85;
 }
 QPushButton {
-    background-color: #4C9AFF;
+    background-color: #2dd1b3;
     color: #FFFFFF;
     border: none;
     border-radius: 10px;
@@ -66,10 +66,10 @@ QPushButton {
     font-size: 25px;
 }
 QPushButton:hover {
-    background-color: #3A86E8;
+    background-color: #65e1ca;
 }
 QPushButton:pressed {
-    background-color: #2F73CC;
+    background-color: #229d86;
 }
 QPushButton:disabled {
     background-color: #C3CEDD;

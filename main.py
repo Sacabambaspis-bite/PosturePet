@@ -18,6 +18,7 @@ from data.db_manager import Database
 from ui.font_setup import load_application_font
 from ui.main_window import MainWindow
 from ui.pet_widget import PetWidget
+from utils.media import MediaManager
 
 # 桌宠距离屏幕边缘的留白（像素）
 SCREEN_MARGIN = 30
@@ -51,6 +52,8 @@ def main():
     camera_thread = CameraThread()
     main_window = MainWindow(db, font_family=font_family)
     pet = PetWidget()
+    media = MediaManager()
+    media.set_volume(config.VOLUME)
 
     pet.show()
     screen = app.primaryScreen().availableGeometry()
@@ -117,28 +120,51 @@ def main():
             begin_session()
             pomodoro.start_focus()
 
+    def on_focus_started():
+        # 输入：无
+        # 输出：无；计时启动瞬间同步播放 start 动效与音效，任一失败不影响另一项
+        try:
+            pet.show_start()
+        except Exception as exc:
+            print(f"[启动] 动效播放失败：{exc}")
+        try:
+            media.play_start()
+        except Exception as exc:
+            print(f"[启动] 音效播放失败：{exc}")
+
     def on_state_changed(state):
         # 输入：番茄钟状态 state
-        # 输出：无；专注自然结束时结算并记录总结
+        # 输出：无；专注自然结束时结算并播放完成动图/视频
+        # 同步计时状态到桌宠：计时中点击不切换 idle，待机时允许点击切换
+        pet.set_timing_active(state in (Pomodoro.FOCUSING, Pomodoro.BREAKING))
         main_window.handle_state_change(state)
         if state == "BREAKING":
             finalize_session()
+            # 正常完成：第一段动图 + finished.mp4，视频过半后切第二段动图
+            pet.start_task_completed()
+            if not media.play_completion(pet):
+                pet.clear_override()
 
     def on_early_end():
         # 输入：无
         # 输出：无，提前结束：停止计时、结算并切到总结页
         pomodoro.reset()
         finalize_session(show_log=True)
+        # 提前完成：仅展示 earlier.gif，不播放任何音效
+        media.stop_completion()
+        pet.show_earlier()
 
     def on_status_changed(state):
         # 输入：姿态/距离状态 state
-        # 输出：无；更新桌宠，并在状态刚切换时弹出对应气泡
+        # 输出：无；更新桌宠，并在状态刚切换时弹出对应气泡与音效
         pet.set_state(state)
-        # status_changed 只在切换瞬间发出，这里不会每帧重复弹气泡
+        # status_changed 只在切换瞬间发出，这里不会每帧重复弹气泡/音效
         if state == "WARNING":
             pet.show_bubble("坐直一点哦，要驼背啦！")
+            media.play_sfx("warning")
         elif state == "TOO_CLOSE":
             pet.show_bubble("离屏幕太近啦，退后一点！")
+            media.play_sfx("warning")
         if state == "WARNING" and pomodoro.is_focusing and session["id"] is not None:
             session["warning_count"] += 1
         pomodoro.handle_posture_warning(state)
@@ -148,9 +174,11 @@ def main():
         # 输出：无；情绪关怀优先级低于姿态警告，交给 PetWidget 判定是否静默
         if not pet.handle_emotion_care(state):
             return
-        # 只统计真正弹出过关怀气泡的次数
-        if state in ("TIRED", "ANXIOUS") and pomodoro.is_focusing and session["id"] is not None:
-            session["care_count"] += 1
+        # 只统计真正弹出过关怀气泡的次数，并播放对应音效
+        if state in ("TIRED", "ANXIOUS"):
+            media.play_sfx(state.lower())
+            if pomodoro.is_focusing and session["id"] is not None:
+                session["care_count"] += 1
 
     def on_posture_alert():
         # 输入：无
@@ -184,7 +212,14 @@ def main():
         # 输出：无，开关后台坐姿识别
         camera_thread.set_enabled(enabled)
         if not enabled:
+            pet.reset_emotion()
             pet.set_state("NORMAL")
+
+    def on_volume_changed(value):
+        # 输入：音量滑块值 value（0-100）
+        # 输出：无；同步到全局配置及当前正在播放的音效/视频
+        config.VOLUME = value
+        media.set_volume(value)
 
     def shutdown():
         # 真正退出：停采集线程并等待其完全结束，再结算会话、关数据库
@@ -192,16 +227,23 @@ def main():
         main_window.close()
         camera_thread.stop_and_wait()
         finalize_session(notify=False)
+        media.stop_all()
         tray.hide()
         db.close()
         app.quit()
 
     # 桌宠右键打开主窗口
     pet.open_main_window.connect(main_window.show)
+    # 完成任务视频：过半切第二段动图，播完恢复常态
+    media.completion_half.connect(pet.show_completion_second_half)
+    media.completion_finished.connect(pet.clear_override)
     # 番茄钟按钮与显示
     main_window.start_button.clicked.connect(toggle_focus)
     pomodoro.tick.connect(main_window.update_time)
+    # 同步剩余秒数到桌宠：计时中悬停/点击时实时显示在气泡里
+    pomodoro.tick.connect(pet.set_remaining_time)
     pomodoro.state_changed.connect(on_state_changed)
+    pomodoro.focus_started.connect(on_focus_started)
     # 提前结束、编辑目标
     main_window.early_end_confirmed.connect(on_early_end)
     main_window.target_updated.connect(on_target_updated)
@@ -213,7 +255,7 @@ def main():
     pomodoro.warning_requested.connect(on_posture_alert)
     # 设置项
     main_window.pet_scale_changed.connect(pet.set_scale_percent)
-    main_window.volume_changed.connect(lambda value: setattr(config, "VOLUME", value))
+    main_window.volume_changed.connect(on_volume_changed)
     main_window.posture_detection_toggled.connect(on_posture_toggled)
 
     # 系统托盘：真正的退出入口
