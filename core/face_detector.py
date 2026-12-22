@@ -50,8 +50,8 @@ class FaceDetector:
             static_image_mode=False,
             max_num_faces=1,
             refine_landmarks=False,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
+            min_detection_confidence=config.FACE_DETECTION_CONFIDENCE,
+            min_tracking_confidence=config.FACE_TRACKING_CONFIDENCE,
         )
         # 与姿态检测共用同一窗口大小，抑制关键点抖动
         self.ear_smoother = MovingAverage(config.SMOOTHING_WINDOW_SIZE)

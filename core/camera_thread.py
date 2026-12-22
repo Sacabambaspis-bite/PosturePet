@@ -8,7 +8,12 @@ import utils.config as config
 from core.emotion_state import EmotionStateMachine
 from core.face_detector import FaceDetector
 from core.pose_detector import PoseDetector
-from core.posture_state import CooldownGate, PostureStateMachine
+from core.posture_state import (
+    CooldownGate,
+    PostureInputGate,
+    PostureStateMachine,
+    hunchback_index,
+)
 from PyQt5.QtCore import QThread, pyqtSignal
 
 # 人脸检测每两帧处理一次，节省资源
@@ -19,6 +24,15 @@ WARNING_STATES = ("WARNING", "TOO_CLOSE")
 
 # 离开 / 回归判定的丢帧容忍时间（秒）：短暂检测失败视为抖动，不打断连续计时
 FACE_MISS_TOLERANCE_SECONDS = 1.0
+
+
+def too_close_threshold(baseline):
+    # 输入：当前校准基线 baseline（含 face_width）
+    # 输出：距离过近的面部占比阈值；有基线时取基线 1.5 倍，缺失时回退固定阈值
+    face_width = float((baseline or {}).get("face_width") or 0.0)
+    if face_width > 0:
+        return face_width * config.FACE_TOO_CLOSE_RATIO
+    return config.FACE_TOO_CLOSE_THRESHOLD
 
 
 class CameraThread(QThread):
@@ -141,6 +155,14 @@ class CameraThread(QThread):
             )
             self.user_away.emit()
 
+    @staticmethod
+    def _frame_quality(frame):
+        # 输入：BGR 图像帧 frame
+        # 输出：(亮度均值, 灰度标准差)，用于诊断画面是否正确捕获
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        mean, stddev = cv2.meanStdDev(gray)
+        return float(mean[0][0]), float(stddev[0][0])
+
     def run(self):
         # 输入：无
         # 输出：无，后台静默采集，直到 stop()
@@ -160,10 +182,19 @@ class CameraThread(QThread):
             print("无法打开默认摄像头。请确认摄像头已连接，且未被其他软件占用")
             return
 
+        # 显式设置采集分辨率：部分设备默认输出 640x480，人脸过小会导致检测失败
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_FRAME_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_FRAME_HEIGHT)
+        actual_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        actual_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        print(f"[摄像头] 已打开设备索引 0，采集分辨率 {actual_width}x{actual_height}")
+
         detector = None
         face_detector = None
         state_machine = PostureStateMachine()
         emotion_machine = EmotionStateMachine()
+        # 姿态输入闸门：过滤无效帧、统计无数据超时，避免无效数据直接触发驼背
+        posture_gate = PostureInputGate()
         # 警告冷却锁：任一警告状态消失后锁定 NORMAL 一段时间，抑制状态抖动
         cooldown = CooldownGate()
         frame_index = 0
@@ -171,7 +202,9 @@ class CameraThread(QThread):
         # 最近一次人脸检测的原始结果：不受冷却期清零影响，供校准向导使用
         last_face_width = 0.0
         last_face_detected = False
-        too_close_start = None
+        # 终端实时输出节流：结果变化或超过间隔时打印，避免每帧刷屏
+        last_posture_log_time = 0.0
+        last_posture_signature = None
 
         try:
             detector = PoseDetector()
@@ -187,8 +220,9 @@ class CameraThread(QThread):
 
                 # 坐姿识别关闭时只空转，不推理也不发状态
                 if not self._enabled:
-                    # 清空情绪连续计时，避免重新开启后立刻误判
+                    # 清空情绪连续计时与姿态输入历史，避免重新开启后立刻误判
                     emotion_machine.reset()
+                    posture_gate.reset()
                     self._last_emotion = None
                     self._away = False
                     self._last_face_time = None
@@ -200,9 +234,17 @@ class CameraThread(QThread):
 
                 # 取一次基线快照，保证本帧偏差与状态判定基于同一份基线
                 baseline = self._baseline
-                head_offset = result["head_forward"] - baseline["head_forward"]
-                spine_offset = result["spine_angle"] - baseline["spine_angle"]
-                self.metrics_updated.emit(head_offset, spine_offset)
+                # 本帧实时指标：无效帧保持 None，终端输出统一显示为 "--"
+                head_offset = None
+                spine_offset = None
+                current_index = None
+                # 无效帧没有可信数值，不参与偏移计算，避免 None 或占位值被当成真实姿态
+                if result["valid"]:
+                    head_offset = result["head_forward"] - baseline["head_forward"]
+                    spine_offset = result["spine_angle"] - baseline["spine_angle"]
+                    # 驼背指数：头部 / 脊柱偏差相对各自阈值的百分比，100 为阈值线
+                    current_index = hunchback_index(head_offset, spine_offset)
+                    self.metrics_updated.emit(head_offset, spine_offset)
 
                 now = time.time()
                 # 校准期间冻结状态机：旧基线可能与当前穿衣/角度不符，
@@ -214,7 +256,6 @@ class CameraThread(QThread):
                 if calibrating:
                     state_machine.reset()
                     emotion_machine.reset()
-                    too_close_start = None
                     face_width_ratio = 0.0
                     self._last_emotion = "NORMAL"
                     posture_state = state_machine.state
@@ -225,16 +266,37 @@ class CameraThread(QThread):
                 elif cooling:
                     state_machine.reset()
                     emotion_machine.reset()
-                    too_close_start = None
                     face_width_ratio = 0.0
                     self._last_emotion = "NORMAL"
                     posture_state = state_machine.state
                 else:
-                    posture_state = state_machine.update(
-                        result["head_forward"],
-                        result["spine_angle"],
-                        now,
-                        baseline,
+                    # 离屏过近时身体出框，姿态角度不可信，优先交给距离提醒处理
+                    proximity_active = (
+                        face_width_ratio >= too_close_threshold(baseline)
+                    )
+                    usable, no_data_timeout = posture_gate.update(
+                        result["valid"], now, blocked=proximity_active
+                    )
+                    if no_data_timeout:
+                        # 长时间无有效姿态：清空历史，下方统一复位到 NORMAL 并进入冷却
+                        posture_gate.reset()
+                        state_machine.reset()
+                        posture_state = "NORMAL"
+                    else:
+                        posture_state = state_machine.update(
+                            result["head_forward"],
+                            result["spine_angle"],
+                            now,
+                            baseline,
+                            valid=usable,
+                        )
+
+                # 无有效检测结果时保持当前稳定状态，避免单帧丢失造成状态抖动或误报
+                if posture_state == PostureStateMachine.UNKNOWN:
+                    posture_state = (
+                        self._last_state
+                        if self._last_state in WARNING_STATES
+                        else "NORMAL"
                     )
 
                 # 人脸每两帧检测一次：离开 / 回归判定始终生效，
@@ -289,18 +351,15 @@ class CameraThread(QThread):
                         "spine_angle": result["spine_angle"],
                         "face_width": last_face_width,
                         "pose_detected": result["detected"],
+                        "pose_reason": result["reason"],
                         "face_detected": last_face_detected,
                     }
                 )
 
-                # 面部占比连续超过阈值一段时间后判定为离屏幕过近
-                if face_width_ratio > config.FACE_TOO_CLOSE_THRESHOLD:
-                    if too_close_start is None:
-                        too_close_start = now
-                    too_close = now - too_close_start > config.FACE_TOO_CLOSE_DURATION
-                else:
-                    too_close_start = None
-                    too_close = False
+                # 距离过近：实时面部占比达到基线 1.5 倍即触发，不再等待固定时长；
+                # 未校准（基线缺失）时回退到固定兜底阈值
+                proximity_threshold = too_close_threshold(baseline)
+                too_close = face_width_ratio >= proximity_threshold
 
                 # 离屏幕过近优先展示，恢复后回到姿态状态
                 ui_state = "TOO_CLOSE" if too_close else posture_state
@@ -315,8 +374,8 @@ class CameraThread(QThread):
                 ):
                     cooldown.trigger(now)
                     state_machine.reset()
+                    posture_gate.reset()
                     emotion_machine.reset()
-                    too_close_start = None
                     face_width_ratio = 0.0
                     ui_state = "NORMAL"
                     if self._last_emotion not in (None, "NORMAL"):
@@ -328,9 +387,64 @@ class CameraThread(QThread):
                     )
 
                 if ui_state != self._last_state:
+                    previous_state = self._last_state
                     self._last_state = ui_state
-                    print(f"[检测] 姿态状态切换 -> {ui_state}")
+                    # 状态切换时立即给出明确终端提示，不必等到下一个输出周期
+                    if ui_state == "WARNING":
+                        index_text = (
+                            "--" if current_index is None else f"{current_index:.1f}"
+                        )
+                        print(f"[提示] 坐姿异常：驼背指数={index_text}（阈值线 100）")
+                    elif ui_state == "TOO_CLOSE":
+                        baseline_face = float(baseline.get("face_width") or 0.0)
+                        if baseline_face > 0:
+                            detail = (
+                                f"{face_width_ratio / baseline_face:.2f} 倍基线，"
+                                f"阈值 {config.FACE_TOO_CLOSE_RATIO:.1f} 倍"
+                            )
+                        else:
+                            detail = f"基线缺失，按兜底阈值 {proximity_threshold:.2f}"
+                        print(
+                            f"[提示] 距离过近：面部占比={face_width_ratio:.3f}"
+                            f"（{detail}）"
+                        )
+                    elif previous_state in WARNING_STATES:
+                        print("[提示] 姿态已恢复正常")
                     self.status_changed.emit(ui_state)
+
+                # 统一终端输出：每 POSTURE_LOG_INTERVAL 秒或结果变化时打印一行，
+                # 驼背指数与头部 / 脊柱偏差、面部占比同帧同步，便于对照排查
+                if config.CAMERA_DEBUG_LOG:
+                    if face_width_ratio >= proximity_threshold:
+                        distance_text = "过近"
+                    elif face_width_ratio >= proximity_threshold * 0.9:
+                        distance_text = "接近"
+                    else:
+                        distance_text = "正常"
+                    pose_text = (
+                        "有效" if result["valid"] else f"无效({result['reason']})"
+                    )
+                    signature = (pose_text, last_face_detected, ui_state, distance_text)
+                    if (
+                        signature != last_posture_signature
+                        or now - last_posture_log_time >= config.POSTURE_LOG_INTERVAL
+                    ):
+                        last_posture_signature = signature
+                        last_posture_log_time = now
+                        brightness, contrast = self._frame_quality(frame)
+                        index_text = (
+                            "--" if current_index is None else f"{current_index:.1f}"
+                        )
+                        head_text = "--" if head_offset is None else f"{head_offset:+.3f}"
+                        spine_text = "--" if spine_offset is None else f"{spine_offset:+.2f}°"
+                        print(
+                            f"[坐姿] 驼背指数={index_text} 状态={ui_state} | "
+                            f"头部偏差={head_text} 脊柱偏差={spine_text} | "
+                            f"面部占比={last_face_width:.3f} 距离={distance_text} | "
+                            f"姿态={pose_text} "
+                            f"人脸={'检出' if last_face_detected else '未检出'} "
+                            f"画面={brightness:.0f}/{contrast:.0f}"
+                        )
         finally:
             self._running = False
             cap.release()

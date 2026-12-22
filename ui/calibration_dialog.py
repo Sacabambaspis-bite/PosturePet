@@ -87,6 +87,8 @@ class CalibrationDialog(QDialog):
         self._sample_count = 0
         # 最近一次有效指标的时间戳（秒，monotonic）
         self._last_valid_time = None
+        # 最近一次无效原因对应的提示：区分人脸未检出与上半身未识别
+        self._hint = "未检测到人，请坐正并正对摄像头…"
 
         self.setWindowTitle("坐姿与距离校准")
         self.setModal(True)
@@ -159,6 +161,8 @@ class CalibrationDialog(QDialog):
         self._sum_face = 0.0
         self._sample_count = 0
         self._last_valid_time = None
+        # 重置提示，避免上一次校准残留的无效原因影响新一轮提示
+        self._hint = "未检测到人，请坐正并正对摄像头…"
         self.countdown_label.setText("3")
         self.progress_bar.setValue(0)
         self.status_label.setText("正在等待摄像头数据…")
@@ -170,14 +174,25 @@ class CalibrationDialog(QDialog):
         if not self._active:
             return
         if not self._is_valid(data):
-            self.status_label.setText("未检测到人，请坐正并正对摄像头…")
+            self._hint = self._invalid_hint(data)
+            self.status_label.setText(self._hint)
             return
         self._last_valid_time = time.monotonic()
         self._sum_head += float(data.get("head_forward", 0.0))
         self._sum_spine += float(data.get("spine_angle", 0.0))
         self._sum_face += float(data.get("face_width", 0.0))
         self._sample_count += 1
-        self.status_label.setText("正在采集，请保持不动…")
+        self._hint = "正在采集，请保持不动…"
+        self.status_label.setText(self._hint)
+
+    @staticmethod
+    def _invalid_hint(data):
+        # 输入：指标字典 data
+        # 输出：与真实原因匹配的提示，避免把"上半身未识别"误报成"未检测到人脸"
+        if not data or not data.get("face_detected"):
+            return "未检测到人脸，请正对摄像头…"
+        reason = data.get("pose_reason") or "未检测到完整上半身"
+        return f"未检测到上半身（{reason}），请调整坐姿或摄像头角度…"
 
     @staticmethod
     def _is_valid(data):
@@ -199,7 +214,8 @@ class CalibrationDialog(QDialog):
             self._last_valid_time is None
             or (now - self._last_valid_time) * 1000 > METRICS_STALE_MS
         ):
-            self.status_label.setText("未检测到人，请坐正并正对摄像头…")
+            # 使用最近一次的真实原因提示，避免画面正常却误报未检测到人
+            self.status_label.setText(self._hint)
             return
 
         self._remaining_ms = max(self._remaining_ms - CALIBRATION_TICK_MS, 0)

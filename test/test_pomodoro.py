@@ -10,7 +10,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtWidgets import QApplication
 
-from core.pomodoro import Pomodoro
+from core.pomodoro import (
+    POSTURE_WARNING_PAUSE_COUNT,
+    POSTURE_WARNING_WINDOW_SECONDS,
+    Pomodoro,
+)
 
 TESTS = []
 
@@ -73,6 +77,130 @@ def test_skip_break_emits_focus_time_tick():
     pomodoro.tick.connect(ticks.append)
     pomodoro.skip_break()
     assert ticks and ticks[-1] == pomodoro.focus_seconds, ticks
+
+
+@test_case
+def test_third_warning_within_one_minute_pauses():
+    # 输入：无
+    # 输出：无；60 秒内前两次仅累计，第三次才暂停并锁定坐姿暂停状态
+    pomodoro = Pomodoro()
+    alerts = []
+    lock_events = []
+    pomodoro.warning_requested.connect(lambda: alerts.append(1))
+    pomodoro.posture_pause_changed.connect(lock_events.append)
+    pomodoro.start_focus()
+
+    assert pomodoro.handle_posture_warning("WARNING", 0.0) is False
+    assert pomodoro.handle_posture_warning("WARNING", 30.0) is False
+    assert pomodoro.timer.isActive()
+    assert not pomodoro.posture_pause_active
+    assert alerts == []
+
+    assert pomodoro.handle_posture_warning("WARNING", 59.9) is True
+    assert not pomodoro.timer.isActive()
+    assert pomodoro.is_focusing
+    assert pomodoro.posture_pause_active
+    assert alerts == [1]
+    assert lock_events == [True]
+    pomodoro.reset()
+
+
+@test_case
+def test_warning_window_is_sliding_and_includes_boundary():
+    # 输入：无
+    # 输出：无；过期警告被移除，恰好 60 秒边界仍计入同一窗口
+    pomodoro = Pomodoro()
+    pomodoro.start_focus()
+    assert pomodoro.handle_posture_warning("WARNING", 0.0) is False
+    assert pomodoro.handle_posture_warning("WARNING", 30.0) is False
+    # 0 秒警告已过期，此时只有 30 / 61 秒两次，不得暂停
+    assert pomodoro.handle_posture_warning("WARNING", 61.0) is False
+    assert pomodoro.timer.isActive()
+    # 30 / 61 / 90 秒三次落在长度为 60 秒的窗口内
+    assert pomodoro.handle_posture_warning("WARNING", 90.0) is True
+    assert not pomodoro.timer.isActive()
+    pomodoro.reset()
+
+
+@test_case
+def test_sparse_warnings_never_pause():
+    # 输入：无
+    # 输出：无；相邻警告均超过一分钟时持续累计不到三次，计时保持运行
+    pomodoro = Pomodoro()
+    pomodoro.start_focus()
+    for current_time in (0.0, 61.0, 122.0, 183.0):
+        assert pomodoro.handle_posture_warning("WARNING", current_time) is False
+        assert pomodoro.timer.isActive()
+        assert not pomodoro.posture_pause_active
+    pomodoro.reset()
+
+
+@test_case
+def test_only_running_focus_warnings_are_counted():
+    # 输入：无
+    # 输出：无；非 WARNING、手动暂停期间的警告均不占计数
+    pomodoro = Pomodoro()
+    pomodoro.start_focus()
+    assert pomodoro.handle_posture_warning("NORMAL", 0.0) is False
+    assert pomodoro.handle_posture_warning("TOO_CLOSE", 0.0) is False
+    pomodoro.pause()
+    for current_time in (0.0, 10.0, 20.0):
+        assert pomodoro.handle_posture_warning("WARNING", current_time) is False
+    assert not pomodoro.posture_pause_active
+
+    pomodoro.resume()
+    assert pomodoro.handle_posture_warning("WARNING", 30.0) is False
+    assert pomodoro.handle_posture_warning("WARNING", 40.0) is False
+    assert pomodoro.handle_posture_warning("WARNING", 50.0) is True
+    pomodoro.reset()
+
+
+@test_case
+def test_manual_resume_unlocks_and_restarts_warning_count():
+    # 输入：无
+    # 输出：无；手动继续恢复计时并解除锁定，暂停前计数不会带入下一轮
+    pomodoro = Pomodoro()
+    lock_events = []
+    pomodoro.posture_pause_changed.connect(lock_events.append)
+    pomodoro.start_focus()
+    for current_time in (0.0, 10.0, 20.0):
+        pomodoro.handle_posture_warning("WARNING", current_time)
+    assert pomodoro.posture_pause_active
+
+    pomodoro.resume()
+    assert pomodoro.timer.isActive()
+    assert not pomodoro.posture_pause_active
+    assert lock_events == [True, False]
+    assert pomodoro.handle_posture_warning("WARNING", 30.0) is False
+    assert pomodoro.handle_posture_warning("WARNING", 40.0) is False
+    assert pomodoro.timer.isActive()
+    pomodoro.reset()
+
+
+@test_case
+def test_reset_clears_posture_pause_lock():
+    # 输入：无
+    # 输出：无；提前结束当前专注时同时解除坐姿暂停锁定
+    pomodoro = Pomodoro()
+    lock_events = []
+    pomodoro.posture_pause_changed.connect(lock_events.append)
+    pomodoro.start_focus()
+    for current_time in (0.0, 10.0, 20.0):
+        pomodoro.handle_posture_warning("WARNING", current_time)
+    assert pomodoro.posture_pause_active
+
+    pomodoro.reset()
+    assert pomodoro.state == Pomodoro.IDLE
+    assert not pomodoro.posture_pause_active
+    assert lock_events == [True, False]
+
+
+@test_case
+def test_pause_rule_configuration():
+    # 输入：无
+    # 输出：无；固定使用 60 秒窗口与三次警告阈值
+    assert POSTURE_WARNING_WINDOW_SECONDS == 60.0
+    assert POSTURE_WARNING_PAUSE_COUNT == 3
 
 
 def main():

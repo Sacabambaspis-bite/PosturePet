@@ -42,8 +42,8 @@ def build_comment(warning_count, care_count=0):
 
 def enable_high_dpi():
     # 输入：无
-    # 输出：无；启用 Qt 高 DPI 缩放与高分屏位图，必须在 QApplication 创建前调用
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    # 输出：无；保留高分屏位图，关闭自动逻辑缩放以维持旧版窗口物理尺寸
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, False)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     try:
         # Qt 5.14+：允许 125% / 150% 等非整数缩放，避免被取整导致布局偏差
@@ -58,7 +58,7 @@ def enable_high_dpi():
 def main():
     # 输入：无
     # 输出：无，运行 Qt 事件循环直到退出
-    # 高 DPI 属性必须早于 QApplication 实例化，否则 Windows 缩放下界面发虚
+    # 高 DPI 相关属性必须早于 QApplication 实例化
     enable_high_dpi()
     app = QApplication(sys.argv)
     # 关闭主窗口只隐藏，靠托盘菜单真正结束程序
@@ -261,7 +261,7 @@ def main():
 
     def on_posture_alert():
         # 输入：无
-        # 输出：无，专注中收到姿态警告时切换按钮（气泡由状态切换处统一处理）
+        # 输出：无，坐姿警告达到暂停阈值时切换按钮（气泡由状态切换处统一处理）
         main_window.set_start_text("继续")
 
     def on_skip_break():
@@ -335,6 +335,8 @@ def main():
     pomodoro.tick.connect(pet.set_remaining_time)
     pomodoro.state_changed.connect(on_state_changed)
     pomodoro.focus_started.connect(on_focus_started)
+    # 坐姿暂停期间持续 WARNING；手动继续 / 结束当前专注时由状态机解除
+    pomodoro.posture_pause_changed.connect(pet.set_posture_pause_active)
     # 提前结束、编辑目标
     main_window.early_end_confirmed.connect(on_early_end)
     main_window.break_skip_requested.connect(on_skip_break)

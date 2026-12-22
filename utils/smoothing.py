@@ -15,3 +15,8 @@ class MovingAverage:
         # 输出：当前窗口内所有数值的平均值
         self.values.append(value)
         return sum(self.values) / len(self.values)
+
+    def reset(self):
+        # 输入：无
+        # 输出：无；清空窗口历史，长时间无有效输入后重新开始累计
+        self.values.clear()

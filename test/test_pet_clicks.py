@@ -2,6 +2,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 # 直接运行本脚本时，把项目根目录加入模块搜索路径，保证能导入 ui / utils
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -9,11 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # 无显示器环境下用 offscreen 平台运行，保证跨系统可执行
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import QEvent, QPointF, Qt
-from PyQt5.QtGui import QMouseEvent
+from PyQt5.QtCore import QEvent, QPointF, QSize, Qt
+from PyQt5.QtGui import QMouseEvent, QMovie
 from PyQt5.QtWidgets import QApplication
 
-from ui.pet_widget import PetWidget, SINGLE_CLICK_EXTRA_MS
+from core.pomodoro import Pomodoro
+from ui.pet_widget import (
+    BUBBLE_FONT_PX,
+    BUBBLE_MIN_WIDTH,
+    BUBBLE_PADDING_Y,
+    BUBBLE_TIME_FONT_PX,
+    PetWidget,
+    SINGLE_CLICK_EXTRA_MS,
+)
 
 TESTS = []
 
@@ -73,6 +82,32 @@ def wait_ms(msec):
         time.sleep(0.01)
 
 
+def assert_bubble_content_fits(pet, expected_text):
+    # 输入：桌宠 pet、预期完整文本 expected_text
+    # 输出：无；以 QLabel 自身排版结果验证文字区没有被固定尺寸裁切
+    QApplication.processEvents()
+    label = pet.bubble_label
+    required = label.sizeHint()
+    required_height = label.heightForWidth(label.width())
+    assert label.text() == expected_text
+    single_line_height = label.fontMetrics().height() + 2 * BUBBLE_PADDING_Y
+    if required_height <= single_line_height:
+        # 单行内容无法靠增加高度避免裁切，完整时间数字必须满足实际宽度
+        assert label.width() >= required.width(), (
+            expected_text,
+            label.width(),
+            required.width(),
+        )
+    assert label.height() >= required.height(), (
+        expected_text,
+        label.height(),
+        required.height(),
+    )
+    assert label.height() >= required_height, (expected_text, label.height(), required_height)
+    assert pet.bubble.width() >= label.width()
+    assert pet.bubble.height() >= label.height()
+
+
 class ClickHarness:
     """共享一个桌宠实例，逐用例重置状态并记录主界面调出次数。"""
 
@@ -92,6 +127,7 @@ class ClickHarness:
         self.pet.bubble_timer.stop()
         self.pet.bubble.hide()
         self.pet.set_timing_active(False)
+        self.pet.set_posture_pause_active(False)
         self.pet.reset_emotion()
         self.pet.set_state("NORMAL")
         self.pet.clear_override()
@@ -272,6 +308,154 @@ def test_click_delay_covers_system_double_click_interval(harness):
     interval = harness.pet._single_click_timer.interval()
     assert interval >= QApplication.doubleClickInterval() + SINGLE_CLICK_EXTRA_MS
     assert SINGLE_CLICK_EXTRA_MS > 0
+
+
+@test_case
+def test_scale_preserves_source_pixel_size_under_high_dpi(harness):
+    # 输入：测试夹具 harness
+    # 输出：无；DPR=2 时按 DPR 换算逻辑尺寸，避免 GIF 物理尺寸被再次放大
+    harness.reset()
+    pet = harness.pet
+    original_base_size = pet._base_size
+    try:
+        pet._base_size = QSize(360, 339)
+        with patch.object(PetWidget, "devicePixelRatioF", return_value=1.0):
+            pet.set_scale_percent(100)
+            assert (pet.width(), pet.height()) == (360, 339)
+        with patch.object(PetWidget, "devicePixelRatioF", return_value=2.0):
+            pet.set_scale_percent(100)
+            assert (pet.width(), pet.height()) == (180, 169), pet.size()
+            pet.set_scale_percent(150)
+            assert (pet.width(), pet.height()) == (270, 254), pet.size()
+    finally:
+        pet._base_size = original_base_size
+        pet.set_scale_percent(100)
+
+
+@test_case
+def test_bubble_font_and_layout_adapt_to_every_scale(harness):
+    # 输入：测试夹具 harness
+    # 输出：无；50%-150% 全档位字号等比例变化，长文本完整包含在气泡内
+    harness.reset()
+    pet = harness.pet
+    text = "桌宠气泡缩放测试：这是一段用于验证自动换行、字体适配与边界完整性的长文本。"
+    original_style = pet.bubble_label.styleSheet()
+    original_margins = pet.bubble.layout().contentsMargins()
+    original_alignment = pet.bubble_label.alignment()
+    pet.show_bubble(text)
+    try:
+        for percent in range(50, 151):
+            pet.set_scale_percent(percent)
+            expected_px = max(1, int(BUBBLE_FONT_PX * percent / 100 + 0.5))
+            label = pet.bubble_label
+            assert label.font().pixelSize() == expected_px, (percent, label.font().pixelSize())
+            assert label.text() == text
+            assert label.width() <= max(pet.width(), BUBBLE_MIN_WIDTH), percent
+
+            assert_bubble_content_fits(pet, text)
+
+        assert pet.bubble_label.styleSheet() == original_style
+        assert pet.bubble.layout().contentsMargins() == original_margins
+        assert pet.bubble_label.alignment() == original_alignment
+    finally:
+        pet.bubble_timer.stop()
+        pet.bubble.hide()
+        pet.set_scale_percent(100)
+
+
+@test_case
+def test_time_bubble_uses_same_scale_ratio(harness):
+    # 输入：测试夹具 harness
+    # 输出：无；各档位与多位数倒计时均完整显示，保留 50px 基准并等比例缩放
+    harness.reset()
+    pet = harness.pet
+    pet.set_timing_active(True)
+    try:
+        for seconds in (0, 65, 5999, 10800):
+            pet.set_remaining_time(seconds)
+            pet._show_time_bubble()
+            for percent in (50, 75, 100, 125, 150):
+                pet.set_scale_percent(percent)
+                expected_px = max(1, int(BUBBLE_TIME_FONT_PX * percent / 100 + 0.5))
+                expected_text = f"{seconds // 60:02d}:{seconds % 60:02d}"
+                assert pet.bubble_label.font().pixelSize() == expected_px, percent
+                assert_bubble_content_fits(pet, expected_text)
+    finally:
+        pet.bubble_timer.stop()
+        pet.bubble.hide()
+        pet.set_timing_active(False)
+        pet.set_scale_percent(100)
+
+
+@test_case
+def test_short_multiline_and_long_bubbles_fit_every_scale(harness):
+    # 输入：测试夹具 harness
+    # 输出：无；短文本、多行暂停提示及长文本在各缩放档位均无裁切
+    harness.reset()
+    pet = harness.pet
+    texts = (
+        "短",
+        "坐姿保持良好，太棒了，继续加油！期间提醒了 12 次注意休息。",
+        "坐直一点哦，要驼背啦！\n番茄钟已暂停，记得点击「继续」恢复计时哦！",
+        "不同长度的气泡内容需要完整展示：" + "自动换行且不遮挡任何文字。" * 8,
+    )
+    try:
+        for percent in (50, 75, 100, 125, 150):
+            pet.set_scale_percent(percent)
+            for text in texts:
+                pet.show_bubble(text)
+                assert_bubble_content_fits(pet, text)
+    finally:
+        pet.bubble_timer.stop()
+        pet.bubble.hide()
+        pet.set_scale_percent(100)
+
+
+@test_case
+def test_posture_pause_keeps_warning_until_manual_resume(harness):
+    # 输入：测试夹具 harness
+    # 输出：无；第三次警告暂停后 NORMAL 不覆盖 WARNING，手动继续才按真实状态解除
+    harness.reset()
+    pet = harness.pet
+    pomodoro = Pomodoro()
+    pomodoro.posture_pause_changed.connect(pet.set_posture_pause_active)
+    pet.set_timing_active(True)
+    pet.set_state("WARNING")
+    pomodoro.start_focus()
+    try:
+        for current_time in (0.0, 10.0, 20.0):
+            pomodoro.handle_posture_warning("WARNING", current_time)
+        assert pomodoro.posture_pause_active
+        warning_gif = pet._current_gif_path
+
+        pet.set_state("NORMAL")
+        QApplication.processEvents()
+        assert pet.current_state == "WARNING"
+        assert pet._current_gif_path == warning_gif
+        assert pet.movie.state() == QMovie.Running
+        assert pet.handle_emotion_care("TIRED") is False
+        assert pet.current_state == "WARNING"
+
+        pet.reset_emotion()
+        assert pet.current_state == "WARNING"
+        pomodoro.resume()
+        assert not pomodoro.posture_pause_active
+        assert pet.current_state == "NORMAL"
+    finally:
+        pomodoro.reset()
+        pet.set_timing_active(False)
+
+
+@test_case
+def test_unlock_respects_still_active_real_warning(harness):
+    # 输入：测试夹具 harness
+    # 输出：无；手动继续仅解除暂停锁定，若真实坐姿仍异常则继续保持 WARNING
+    harness.reset()
+    pet = harness.pet
+    pet.set_state("WARNING")
+    pet.set_posture_pause_active(True)
+    pet.set_posture_pause_active(False)
+    assert pet.current_state == "WARNING"
 
 
 def main():

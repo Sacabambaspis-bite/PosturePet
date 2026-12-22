@@ -2,8 +2,8 @@ import logging
 import random
 from pathlib import Path
 
-from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QMovie
+from PyQt5.QtCore import QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QMovie
 from PyQt5.QtWidgets import (
     QApplication,
     QGraphicsDropShadowEffect,
@@ -174,6 +174,8 @@ class PetWidget(QWidget):
         self._posture_state = None
         self._emotion_state = "NORMAL"
         self._override_state = None
+        # 因坐姿达到阈值而暂停时锁定 WARNING，直到用户手动恢复计时
+        self._posture_pause_active = False
         # 警告/过近状态随机选中的 GIF 及其归属状态
         self._posture_gif = None
         self._posture_gif_state = None
@@ -198,6 +200,8 @@ class PetWidget(QWidget):
         # 桌宠缩放百分比与 GIF 原始尺寸，用于按比例 resize
         self.scale_percent = 100
         self._base_size = QSize(0, 0)
+        # 当前气泡的基准字号，缩放时据此等比例换算，避免累积取整误差
+        self._bubble_base_font_px = BUBBLE_FONT_PX
 
         # 提前完成动图的自动收起计时器
         self._earlier_timer = QTimer(self)
@@ -240,10 +244,12 @@ class PetWidget(QWidget):
             self.width(),
         )
     def _apply_bubble_font(self, font_px):
-        # 输入：字号 font_px
-        # 输出：无；统一使用荆南麦圆体（回退系统字体），按指定字号重设气泡字体
+        # 输入：缩放比例为 100% 时的基准字号 font_px
+        # 输出：无；按桌宠当前缩放比例等比例设置字号，100% 时保持基准值
+        self._bubble_base_font_px = font_px
+        scaled_font_px = max(1, int(font_px * self.scale_percent / 100 + 0.5))
         font = QFont(current_font_family())
-        font.setPixelSize(font_px)
+        font.setPixelSize(scaled_font_px)
         self.bubble_label.setFont(font)
 
     def _move_bubble(self):
@@ -290,28 +296,47 @@ class PetWidget(QWidget):
 
     def _layout_bubble(self, text):
         # 输入：气泡文本 text
-        # 输出：无；按桌宠当前宽度计算换行后的气泡尺寸
-        # 气泡可视宽度（白色圆角框）不超过桌宠当前宽度；过小时保底最小可读宽度
+        # 输出：无；按 QLabel 的真实排版结果设置尺寸，确保所有文字完整可见
+        # 普通多行文本的可视宽度仍不超过桌宠当前宽度；过小时保底最小可读宽度
         max_width = max(self.width(), BUBBLE_MIN_WIDTH)
+        label = self.bubble_label
+        # 连续缩放时文本内容不变，clear 可强制 QLabel 丢弃上一次的排版缓存
+        label.clear()
+        label.setText(text)
 
-        metrics = QFontMetrics(self.bubble_label.font())
-        # 用排版步进宽度（而非紧贴字形的包围盒）判断单行是否放得下
-        natural_width = metrics.horizontalAdvance(text)
-        if natural_width + 2 * BUBBLE_PADDING_X + BUBBLE_LINE_SLACK <= max_width:
-            # 单行放得下时贴合文字宽度（含少量余量，避免标点被挤到下一行）
-            label_width = natural_width + 2 * BUBBLE_PADDING_X + BUBBLE_LINE_SLACK
-        else:
-            label_width = max_width
+        # QFontMetrics 与 QLabel 对中文、显式换行和数字的换行结果并不完全一致。
+        # 使用同字体、同样式的独立控件测量，避免上一条气泡的固定尺寸缓存影响本次结果。
+        single_line_probe = QLabel()
+        single_line_probe.setFont(label.font())
+        single_line_probe.setStyleSheet(label.styleSheet())
+        single_line_probe.setWordWrap(False)
+        single_line_probe.setText(text)
+        natural_size = single_line_probe.sizeHint()
+        label_width = min(natural_size.width() + BUBBLE_LINE_SLACK, max_width)
 
-        # 用最终宽度重新计算换行后的高度，保证文字完整可见、不被裁切
-        content_width = max(label_width - 2 * BUBBLE_PADDING_X, 40)
-        wrapped = metrics.boundingRect(
-            QRect(0, 0, content_width, 10000), Qt.TextWordWrap, text
+        wrapped_probe = QLabel()
+        wrapped_probe.setFont(label.font())
+        wrapped_probe.setStyleSheet(label.styleSheet())
+        wrapped_probe.setWordWrap(True)
+        wrapped_probe.setText(text)
+        wrapped_probe.setFixedWidth(label_width)
+        # Qt 在部分字号与宽度组合下，两种原生排版接口会相差一行，取较大值兜底
+        label_height = max(
+            wrapped_probe.heightForWidth(label_width),
+            wrapped_probe.sizeHint().height(),
         )
-        label_height = wrapped.height() + 2 * BUBBLE_PADDING_Y
 
-        self.bubble_label.setText(text)
-        self.bubble_label.setFixedSize(label_width, label_height)
+        if label_height <= natural_size.height() and natural_size.width() > label_width:
+            # 时间数字等不可断行内容无法靠增加高度解决，需放宽到实际单行宽度，
+            # 否则 120:00 / 180:00 等完整时间会在小缩放档位下被裁掉首尾数字。
+            label_width = natural_size.width() + BUBBLE_LINE_SLACK
+            wrapped_probe.setFixedWidth(label_width)
+            label_height = max(
+                wrapped_probe.heightForWidth(label_width),
+                wrapped_probe.sizeHint().height(),
+            )
+
+        label.setFixedSize(label_width, label_height)
         self.bubble.adjustSize()
 
     def handle_emotion_care(self, state):
@@ -325,8 +350,12 @@ class PetWidget(QWidget):
             return False
 
         self._emotion_state = state
-        # 情绪关怀优先级低于姿态警告；任务庆祝期间也不打断
-        if self._posture_state in ("WARNING", "TOO_CLOSE") or self._override_state is not None:
+        # 情绪关怀优先级低于姿态警告与坐姿暂停锁定；任务庆祝期间也不打断
+        if (
+            self._posture_pause_active
+            or self._posture_state in ("WARNING", "TOO_CLOSE")
+            or self._override_state is not None
+        ):
             logger.debug("情绪关怀 %s 被姿态状态 %s 静默", state, self._posture_state)
             return False
         self._refresh_display()
@@ -345,6 +374,15 @@ class PetWidget(QWidget):
         if state == self._posture_state:
             return
         self._posture_state = state
+        self._refresh_display()
+
+    def set_posture_pause_active(self, active):
+        # 输入：是否因坐姿警告达到阈值而暂停 active
+        # 输出：无；锁定期内忽略后续 NORMAL，手动恢复后按最新真实状态显示
+        active = bool(active)
+        if active == self._posture_pause_active:
+            return
+        self._posture_pause_active = active
         self._refresh_display()
 
     def set_timing_active(self, active):
@@ -493,12 +531,22 @@ class PetWidget(QWidget):
 
     def _refresh_display(self):
         # 输入：无
-        # 输出：无；按“任务庆祝 > 姿态警告 > 情绪关怀 > 正常”的优先级选择 GIF
-        if self._posture_state not in ("WARNING", "TOO_CLOSE"):
+        # 输出：无；坐姿暂停锁定优先，其余按“庆祝 > 姿态 > 情绪 > 正常”选择 GIF
+        display_posture_state = (
+            "WARNING" if self._posture_pause_active else self._posture_state
+        )
+        if display_posture_state not in ("WARNING", "TOO_CLOSE"):
             self._posture_gif = None
             self._posture_gif_state = None
 
-        if self._override_state is not None:
+        if self._posture_pause_active:
+            # 暂停期间即使检测状态回到 NORMAL，也持续显示并播放 WARNING
+            state = "WARNING"
+            if self._posture_gif_state != state:
+                self._posture_gif = self._pick_gif(state)
+                self._posture_gif_state = state
+            gif_path = self._posture_gif
+        elif self._override_state is not None:
             state = self._override_state
             gif_path = GIF_PATHS[state]
         elif self._posture_state in ("WARNING", "TOO_CLOSE"):
@@ -582,9 +630,14 @@ class PetWidget(QWidget):
 
     def set_scale_percent(self, percent):
         # 输入：缩放百分比 percent（50-150）
-        # 输出：无，按比例缩放桌宠窗口
+        # 输出：无，按比例缩放桌宠窗口及可见气泡字号
         self.scale_percent = max(int(percent), 10)
         self._apply_scale()
+        if self.bubble.isVisible():
+            # 即使窗口尺寸因取整未变化，也要更新字号并按新字体重新排版
+            self._apply_bubble_font(self._bubble_base_font_px)
+            self._layout_bubble(self.bubble_label.text())
+            self._move_bubble()
 
     def _apply_scale(self):
         # 输入：无
@@ -592,8 +645,11 @@ class PetWidget(QWidget):
         if self._base_size.isEmpty():
             return
         scale = self.scale_percent / 100.0
-        width = max(int(self._base_size.width() * scale), 1)
-        height = max(int(self._base_size.height() * scale), 1)
+        # GIF 尺寸是物理像素，而 High-DPI 下 QWidget.resize 接收逻辑像素；
+        # 先按当前 DPR 换算，避免系统缩放把桌宠再次放大
+        dpr = self.devicePixelRatioF()
+        width = max(int(self._base_size.width() * scale / dpr), 1)
+        height = max(int(self._base_size.height() * scale / dpr), 1)
         # 先解除最小尺寸限制，否则缩小会被窗口最小值钳制，只能单向放大
         self.setMinimumSize(1, 1)
         self.resize(width, height)

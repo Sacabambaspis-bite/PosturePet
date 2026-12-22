@@ -179,6 +179,29 @@ def test_calibration_pauses_without_person():
     dialog2.reject()
 
 
+@test_case
+def test_calibration_reports_pose_reason_when_face_visible():
+    # 输入：无
+    # 输出：无；人脸正常但上半身未识别时，提示不再误报"未检测到人脸"
+    db = new_db()
+    dialog = CalibrationDialog(db)
+    dialog.start()
+    dialog.handle_metrics(
+        {
+            "head_forward": None,
+            "spine_angle": None,
+            "face_width": 0.22,
+            "pose_detected": False,
+            "pose_reason": "关键点超出画面",
+            "face_detected": True,
+        }
+    )
+    assert "未检测到上半身" in dialog.status_label.text()
+    assert "关键点超出画面" in dialog.status_label.text()
+    assert dialog._sample_count == 0
+    dialog.reject()
+
+
 class MetricsReceiver(QObject):
     """主线程接收者：模拟校准向导的槽，记录收到的数据与执行线程。"""
 

@@ -45,6 +45,43 @@ THRESHOLD_SPINE = 1.5  # 脊柱角度偏差大于 1.5 度
 # 持续触发时间（秒）
 WARNING_DURATION = 2.0
 
+# 画面有效性：摄像头遮挡 / 无有效画面时亮度均值或对比度过低
+FRAME_MIN_BRIGHTNESS = 15.0
+FRAME_MIN_STDDEV = 6.0
+
+# 姿态关键点有效性：可见度不足或坐标明显出框时，本帧姿态不可信
+# 耳部与肩部必须清晰可见；桌面摄像头取景下髋部常落在画面下沿之外，
+# 因此髋部仅校验坐标范围，不要求可见度，避免整帧被误判为无效
+LANDMARK_MIN_VISIBILITY = 0.5
+LANDMARK_COORD_RANGE = (-0.15, 1.15)
+# 髋部允许的外推坐标范围：覆盖上半身取景，同时拦截极端出框
+HIP_COORD_RANGE = (-0.5, 1.8)
+
+# 人脸检测置信度（FaceMesh）：正脸清晰时 0.5 足够，光线较差可适当降低
+FACE_DETECTION_CONFIDENCE = 0.5
+FACE_TRACKING_CONFIDENCE = 0.5
+
+# 摄像头采集分辨率：显式设置避免部分设备默认输出过低分辨率导致人脸过小
+CAMERA_FRAME_WIDTH = 1280
+CAMERA_FRAME_HEIGHT = 720
+# 诊断日志：定期打印画面质量、姿态与人脸检测结果，便于定位设备 / 取景问题
+CAMERA_DEBUG_LOG = True
+# 坐姿实时输出间隔（秒）：驼背指数与偏差、面部占比同帧打印
+POSTURE_LOG_INTERVAL = 1.0
+
+# 关键点几何退化保护：肩宽 / 肩髋纵向跨度低于下限时无法算出可靠角度
+MIN_SHOULDER_WIDTH = 0.02
+MIN_TRUNK_HEIGHT = 0.02
+
+# 连续有效姿态帧数达到该值后才允许参与驼背判定，过滤单帧误检
+POSTURE_MIN_VALID_FRAMES = 3
+
+# 连续无有效姿态帧超过该时长（秒）后复位到 NORMAL 并进入冷却
+POSTURE_NO_DATA_TIMEOUT = 3.0
+
+# 平滑器连续多少帧无有效输入后清空历史，避免恢复后混入旧姿态
+SMOOTHING_RESET_FRAMES = 15
+
 # 警告冷却锁：任一 WARNING 类状态（坐姿警告 / 离屏过近）消失后，
 # 桌宠强制回到 NORMAL 并锁定该时长（秒），期间屏蔽一切状态切换请求
 WARNING_COOLDOWN_SECONDS = 10.0
@@ -59,9 +96,11 @@ USER_RETURN_DEBOUNCE = 10.0
 POMODORO_FOCUS_MINUTES = 25
 POMODORO_BREAK_MINUTES = 5
 
-# 离屏幕过近判定：面部宽度 / 画面宽度 超过阈值并持续一段时间
+# 离屏幕过近判定：实时面部占比达到基线面部占比的该倍数即触发，
+# 相比固定阈值更能适应不同取景距离与摄像头视场角
+FACE_TOO_CLOSE_RATIO = 1.3
+# 尚未校准（基线面部占比为 0）时的兜底固定阈值
 FACE_TOO_CLOSE_THRESHOLD = 0.4
-FACE_TOO_CLOSE_DURATION = 3.0
 
 # 疲劳 / 情绪关怀：EAR（眼睛纵横比）低于阈值视为闭眼或长时间不眨眼
 EAR_THRESHOLD = 0.18

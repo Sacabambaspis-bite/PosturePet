@@ -69,11 +69,22 @@ def main():
 
         head_forward = result["head_forward"]
         spine_angle = result["spine_angle"]
-        head_offset = head_forward - baseline["head_forward"]
-        spine_offset = spine_angle - baseline["spine_angle"]
+        # 无有效检测结果时不做偏差计算，避免把占位值显示成真实姿态
+        if result["valid"]:
+            head_offset = head_forward - baseline["head_forward"]
+            spine_offset = spine_angle - baseline["spine_angle"]
+        else:
+            head_forward = spine_angle = 0.0
+            head_offset = spine_offset = 0.0
 
-        # 状态机：偏差持续超过阈值一段时间后进入 WARNING
-        state = state_machine.update(head_forward, spine_angle, time.time(), baseline)
+        # 状态机：偏差持续超过阈值一段时间后进入 WARNING；无效帧返回 UNKNOWN
+        state = state_machine.update(
+            result["head_forward"],
+            result["spine_angle"],
+            time.time(),
+            baseline,
+            valid=result["valid"],
+        )
         if state == PostureStateMachine.WARNING and previous_state != PostureStateMachine.WARNING:
             print("姿态不良，请坐直")
         previous_state = state
@@ -104,6 +115,11 @@ def main():
 
         cv2.putText(frame, f"State: {state}", (20, 180),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, ALERT_COLOR, 2)
+        if not result["valid"]:
+            # 无效帧原因在终端打印（OpenCV 不支持中文渲染）
+            cv2.putText(frame, "No valid pose", (20, 215),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, ALERT_COLOR, 2)
+            print(f"[检测] 无效帧：{result['reason']}")
 
         cv2.imshow(f"{config.WINDOW_TITLE} - Pose Metrics", frame)
 

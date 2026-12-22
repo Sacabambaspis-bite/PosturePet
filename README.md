@@ -5,10 +5,12 @@
 ## 功能特性
 
 - **姿态实时检测**：MediaPipe Pose 计算头部前伸比例与脊柱倾斜角，滑动窗口平滑抖动。
+- **终端实时输出**：每秒打印一行 `[坐姿]` 状态，包含驼背指数（100 为阈值线）、头部 / 脊柱偏差、面部占比与距离判定、姿态与人脸有效性；状态切换时额外输出 `[提示]` 行，便于现场核对与排查。
+- **无效帧保护**：摄像头被遮挡、画面过暗或无纹理、人员离开、头部/肩部关键点不可信或几何退化时，检测器输出 `valid=False` 且数值为 `None`，不再用 `0` 冒充真实测量值；桌面摄像头常见只拍到上半身，髋部允许合理外推，不会因此整帧失效。连续 3 秒无有效姿态自动复位到 `NORMAL` 并进入冷却，杜绝误报「驼背」。
 - **坐姿与距离校准**：首次启动强制弹出校准向导（也可在主窗口设置区点「重新校准」），对话框提示「坐直、头部端正、正视屏幕」，摄像头连续检测到人脸时采集 3 秒原始指标（头部前伸 / 脊柱角度 / 面部宽度）并求均值写入 `user_baseline`；未检测到人时倒计时暂停并提示，取消则不覆盖旧基线。运行时的偏差以数据库基线为基准，适配穿衣厚度、耳机、摄像头角度等个体差异。
-- **坐姿状态机**：偏差持续超过阈值 2 秒才判定为 `WARNING`，避免误报；回落后强制回到 `NORMAL` 并进入冷却期。
+- **坐姿状态机**：仅在有效帧上累计偏差，持续超过阈值 2 秒才判定为 `WARNING`，避免误报；回落后强制回到 `NORMAL` 并进入冷却期。
 - **警告冷却锁**：任一警告类状态（`WARNING` / `TOO_CLOSE`）消失后，桌宠强制回到 `NORMAL` 并锁定 `WARNING_COOLDOWN_SECONDS`（默认 10 秒）；冷却期内完全屏蔽情绪触发、距离提醒与一切状态切换请求，冷却结束后再从零重新评估状态条件，避免桌宠在警告与常态之间反复抽搐。
-- **离屏距离预警**：MediaPipe FaceMesh 以面部宽度占画面比例估算距离，连续 3 秒过近触发 `TOO_CLOSE`。
+- **离屏距离预警**：MediaPipe FaceMesh 以面部宽度占画面比例估算距离，实时占比达到校准基线的 1.3 倍即触发 `TOO_CLOSE`（未校准时回退固定阈值 0.40）。
 - **无感知疲劳与情绪关怀**：FaceMesh 计算眼睛纵横比（EAR）与皱眉指数（brow_furrow），滑动平均平滑后由 `EmotionStateMachine` 判定 `TIRED` / `ANXIOUS`，切换专属动图、播放关怀音效并弹出气泡；情绪关怀优先级低于坐姿警告。
 - **桌宠反馈**：无边框置顶桌宠按状态切换 GIF（正常 / 警告两组随机 / 过近两组随机），同时播放提示音并弹出气泡，可鼠标拖拽；气泡会跟随桌宠移动；未计时时**左键双击**在 `idle-1 → idle-2 → idle-3 → idle-4` 间循环切换待机动图，计时中双击不切换；**左键单击**在系统双击判定窗口结束后调出主窗口。
 - **气泡样式**：白色圆角 + 投影，使用全局「荆南麦圆体」，默认 30px，展示 5 秒后自动消失；气泡宽度不超过桌宠当前宽度（桌宠过小时保底 160px），超长文案自动换行。
@@ -40,9 +42,9 @@ PosturePet/
 ├── requirements.txt
 ├── core/
 │   ├── camera_thread.py     # QThread 后台采集，Pose + FaceMesh，姿态/情绪信号
-│   ├── pose_detector.py     # 姿态关键点 -> 头部前伸 / 脊柱角度
+│   ├── pose_detector.py     # 姿态关键点校验 -> 头部前伸 / 脊柱角度（无效帧返回 None）
 │   ├── face_detector.py     # FaceMesh -> 面部宽度比例、EAR、皱眉指数
-│   ├── posture_state.py     # 姿态状态机（NORMAL / WARNING）
+│   ├── posture_state.py     # 姿态状态机（NORMAL / WARNING / UNKNOWN）+ 输入有效性闸门
 │   ├── emotion_state.py     # 情绪状态机（NORMAL / TIRED / ANXIOUS）
 │   └── pomodoro.py          # 番茄钟状态机（IDLE / FOCUSING / BREAKING）
 ├── ui/
@@ -62,7 +64,8 @@ PosturePet/
 │   ├── test_user_presence.py  # 离开 / 回归判定单元测试（纯逻辑，无需摄像头）
 │   ├── test_pet_clicks.py     # 桌宠单击 / 双击交互单元测试（offscreen，无需摄像头）
 │   ├── test_calibration.py    # 校准向导 / 基线读写 / 跨线程指标传输单元测试
-│   └── test_pomodoro.py       # 番茄钟跳过休息状态迁移单元测试
+│   ├── test_pomodoro.py       # 番茄钟跳过休息状态迁移单元测试
+│   └── test_posture_validity.py # 无效帧 / 几何退化 / 无数据超时 / 输入闸门单元测试
 └── assests/
     ├── gifs/                # 桌宠 GIF 素材
     ├── images/              # 背景图 bg_main.png
@@ -194,13 +197,28 @@ pip install -r requirements.txt
 | `THRESHOLD_HEAD` | 0.05 | 头部前伸偏差报警阈值 |
 | `THRESHOLD_SPINE` | 1.5 | 脊柱角度偏差报警阈值（度） |
 | `WARNING_DURATION` | 2.0 | 姿态不良持续多久触发警告（秒） |
+| `FRAME_MIN_BRIGHTNESS` | 15.0 | 画面亮度均值低于该值视为遮挡 / 过暗，判为无效帧 |
+| `FRAME_MIN_STDDEV` | 6.0 | 画面灰度标准差低于该值视为无有效纹理（镜头遮挡） |
+| `LANDMARK_MIN_VISIBILITY` | 0.5 | 耳 / 双肩 / 双髋可见度低于该值视为关键点不可信 |
+| `LANDMARK_COORD_RANGE` | `(-0.15, 1.15)` | 耳 / 肩关键点归一化坐标允许范围，超出视为出框 |
+| `HIP_COORD_RANGE` | `(-0.5, 1.8)` | 髋部外推坐标允许范围，兼容只拍上半身的桌面取景 |
+| `FACE_DETECTION_CONFIDENCE` | 0.5 | FaceMesh 人脸检测置信度，光线较差时可适当降低 |
+| `FACE_TRACKING_CONFIDENCE` | 0.5 | FaceMesh 跟踪置信度 |
+| `CAMERA_FRAME_WIDTH` / `CAMERA_FRAME_HEIGHT` | 1280 / 720 | 请求的摄像头采集分辨率，避免人脸过小 |
+| `CAMERA_DEBUG_LOG` | True | 是否输出画面质量 / 姿态 / 人脸诊断日志 |
+| `POSTURE_LOG_INTERVAL` | 1.0 | 坐姿实时输出间隔；驼背指数与该行其余指标同帧打印 |
+| `MIN_SHOULDER_WIDTH` | 0.02 | 左右肩水平跨度下限，低于该值视为关键点退化 |
+| `MIN_TRUNK_HEIGHT` | 0.02 | 肩髋纵向跨度下限，低于该值无法计算可靠脊柱角 |
+| `POSTURE_MIN_VALID_FRAMES` | 3 | 连续有效姿态帧数达到该值后才允许参与驼背判定 |
+| `POSTURE_NO_DATA_TIMEOUT` | 3.0 | 连续无有效姿态超过该时长后复位 `NORMAL` 并进入冷却（秒） |
+| `SMOOTHING_RESET_FRAMES` | 15 | 连续多少帧无有效输入后清空平滑窗口历史 |
 | `WARNING_COOLDOWN_SECONDS` | 10.0 | 任一警告状态消失后的冷却锁定时间（秒），期间屏蔽一切状态切换 |
 | `USER_AWAY_TIMEOUT` | 15.0 | 连续多久未检测到有效人脸判定为用户离开（秒） |
 | `USER_RETURN_DEBOUNCE` | 10.0 | 回归提示前人脸需连续稳定出现的防抖时长（秒） |
 | `POMODORO_FOCUS_MINUTES` | 25 | 专注时长（分钟） |
 | `POMODORO_BREAK_MINUTES` | 5 | 休息时长（分钟） |
-| `FACE_TOO_CLOSE_THRESHOLD` | 0.4 | 面部宽度占画面比例上限 |
-| `FACE_TOO_CLOSE_DURATION` | 3.0 | 过近状态持续时间（秒） |
+| `FACE_TOO_CLOSE_RATIO` | 1.3 | 实时面部占比达到基线面部占比的该倍数即判定过近 |
+| `FACE_TOO_CLOSE_THRESHOLD` | 0.4 | 尚未校准（基线缺失）时的兜底固定阈值 |
 | `EAR_THRESHOLD` | 0.18 | 眼睛纵横比低于该值视为闭眼/长时间不眨眼 |
 | `BROW_THRESHOLD` | 0.02 | 皱眉指数低于该值视为持续皱眉（建议实机校准） |
 | `TIRED_DURATION` | 20.0 | 低 EAR 连续多久判定为 `TIRED`（秒） |
@@ -228,6 +246,7 @@ pip install -r requirements.txt
 .\venv\Scripts\python.exe test\test_pet_clicks.py     # 桌宠单击 / 双击交互单元测试（无需摄像头）
 .\venv\Scripts\python.exe test\test_calibration.py    # 校准向导 / 基线读写 / 跨线程指标传输单元测试
 .\venv\Scripts\python.exe test\test_pomodoro.py       # 番茄钟跳过休息状态迁移单元测试
+.\venv\Scripts\python.exe test\test_posture_validity.py # 无效帧 / 几何退化 / 无数据超时 / 输入闸门单元测试
 ```
 
 ## 打包
@@ -255,6 +274,13 @@ pyinstaller -F -w --add-data "assests;assests" main.py
 - 删除该文件即可清空全部历史数据。
 
 ## 变更记录
+
+### 2026-12-22 · 距离阈值调整
+
+- **将距离过近触发阈值由原有数值调整为 1.3 倍**：实时面部占比达到校准基线面部占比的 **1.3 倍**即立即触发 `TOO_CLOSE`，未校准时回退固定兜底阈值 0.40。
+- 移除原固定阈值 + 持续 3 秒的等待逻辑，靠近即提醒；距离抑制与姿态判定共用同一阈值，避免逻辑分叉。
+- 新增驼背指数与统一终端 `[坐姿]` / `[提示]` 输出；补充无效帧校验、髋部外推兼容与校准提示优化。
+- 新增 `test_posture_validity.py`，并扩充距离阈值边界用例（基线 1.29 倍不触发、1.3 倍触发）。
 
 ### 2026-12-14 · 校准与稳定性
 

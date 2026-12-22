@@ -7,7 +7,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # 注意：必须先导入 camera_thread（内部先加载 mediapipe 再加载 PyQt5），
 # 本环境下若 PyQt5 先被导入，mediapipe 会报 DLL 加载失败
 import utils.config as config
-from core.camera_thread import CameraThread, FACE_MISS_TOLERANCE_SECONDS
+from core.camera_thread import (
+    CameraThread,
+    FACE_MISS_TOLERANCE_SECONDS,
+    too_close_threshold,
+)
 
 from PyQt5.QtCore import QCoreApplication
 
@@ -220,6 +224,22 @@ def test_pomodoro_pause_waits_for_manual_resume():
     pomodoro.resume()
     assert pomodoro.timer.isActive()
     assert pomodoro.remaining_seconds == remaining
+
+
+@test_case
+def test_too_close_threshold_uses_baseline_ratio():
+    # 输入：无
+    # 输出：无；过近阈值取基线面部占比的 1.3 倍，基线缺失时回退固定阈值
+    baseline = {"face_width": 0.2}
+    threshold = too_close_threshold(baseline)
+    assert abs(threshold - 0.2 * config.FACE_TOO_CLOSE_RATIO) < 1e-9
+    # 1.29 倍未达标准，1.3 倍刚好触发
+    assert baseline["face_width"] * 1.29 < threshold
+    assert baseline["face_width"] * 1.3 >= threshold
+    # 未校准 / 基线为 0 时使用兜底阈值
+    assert too_close_threshold({"face_width": 0}) == config.FACE_TOO_CLOSE_THRESHOLD
+    assert too_close_threshold({}) == config.FACE_TOO_CLOSE_THRESHOLD
+    assert too_close_threshold(None) == config.FACE_TOO_CLOSE_THRESHOLD
 
 
 def main():
