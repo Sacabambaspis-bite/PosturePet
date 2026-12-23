@@ -1,7 +1,20 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = [('assests', 'assests')]
+# 素材目录：逐文件收集，便于精确排除不参与打包的原始录屏
+ASSETS_DIR = Path(SPECPATH) / "assests"
+# 仅保留在仓库中，不写入 exe
+EXCLUDED_ASSETS = {"12月16日 (2).mp4"}
+
+datas = []
+for asset in ASSETS_DIR.rglob("*"):
+    if not asset.is_file() or asset.name in EXCLUDED_ASSETS:
+        continue
+    relative_parent = asset.parent.relative_to(ASSETS_DIR)
+    datas.append((str(asset), str(Path("assests") / relative_parent)))
+print(f"[打包] 素材文件 {len(datas)} 项，已排除 {sorted(EXCLUDED_ASSETS)}")
 datas += collect_data_files('mediapipe')
 
 

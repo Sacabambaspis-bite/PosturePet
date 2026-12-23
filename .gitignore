@@ -19,10 +19,9 @@ data/*.db-shm
 .idea/
 .DS_Store
 
-# 打包产物
+# 打包产物（PosturePet.spec 为必要构建配置，需入库）
 build/
 dist/
-*.spec
 
 # 测试缓存
 .pytest_cache/
