@@ -496,7 +496,7 @@ class PetWidget(QWidget):
             movie.setCacheMode(QMovie.CacheAll)
             movie.jumpToFrame(0)
             count = movie.frameCount()
-            for _ in range(max(count, 1)):
+            for _ in range(max(count - 1, 0)):
                 movie.jumpToNextFrame()
             movie.stop()
             movie.jumpToFrame(0)
@@ -507,7 +507,7 @@ class PetWidget(QWidget):
                 movie.finished.connect(self._on_start_finished)
             else:
                 # 待机动效循环播放
-                movie.finished.connect(movie.start)
+                movie.finished.connect(movie.start, Qt.QueuedConnection)
             self._movie_cache[str(path)] = movie
         except Exception as exc:
             print(f"[预加载] {key} 动效预热失败：{exc}")
