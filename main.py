@@ -196,9 +196,9 @@ def main():
         main_window.handle_state_change(state)
         if state == "BREAKING":
             finalize_session()
-            # 正常完成：第一段动图 + finished.mp4，视频过半后切第二段动图
+            # 正常完成：第一段动图 + 完成提示音，音频过半后切第二段动图
             pet.start_task_completed()
-            if not media.play_completion(pet):
+            if not media.play_completion():
                 pet.clear_override()
 
     def on_early_end():

@@ -16,7 +16,7 @@
 - **气泡样式**：白色圆角 + 投影，使用全局「荆南麦圆体」，默认 30px，展示 5 秒后自动消失；气泡宽度不超过桌宠当前宽度（桌宠过小时保底 160px），超长文案自动换行。
 - **计时中气泡交互**：倒计时运行时，鼠标**悬停**或**左键双击**桌宠即在正上方弹出剩余时间气泡（50px，每秒实时刷新）；鼠标**移出**桌宠则随机弹出励志语气泡（与警告气泡同款样式、30px，不连续重复）；仅计时激活时触发，不影响原计时功能。
 - **计时启动反馈**：启动专注瞬间同步播放 `start.GIF`（完整播一遍后回到常态）与 `start.mp3`，两者任一失败不影响另一项，音量统一受设置页滑块控制。
-- **音效与完成庆祝**：坐姿警告、距离过近播放 `warning.mp3`，疲劳 / 焦虑分别播放 `tired.mp3` / `anxious.mp3`；正常完成任务时播放 `finished.mp4`，并在视频前半段展示 `Task_Completed1.GIF`、后半段切换 `Task_Completed2.GIF`；提前完成任务仅展示 `earlier.gif`，不播放任何音效。所有音效与视频音量统一受设置页音量滑块控制。
+- **音效与完成庆祝**：坐姿警告、距离过近播放 `warning.mp3`，疲劳 / 焦虑分别播放 `tired.mp3` / `anxious.mp3`；正常完成任务时播放纯音频提示音 `finished_audio.m4a`，并在音频前半段展示 `Task_Completed1.GIF`、后半段切换 `Task_Completed2.GIF`；提前完成任务仅展示 `earlier.gif`，不播放任何音效。所有音效与完成提示音音量统一受设置页音量滑块控制。
 - **番茄钟**：25 分钟专注 + 5 分钟休息，专注中被提醒姿态不良会自动暂停计时；该次警告气泡会额外提示「番茄钟已暂停，记得点击「继续」恢复计时哦！」，避免用户不知情而忘记重启计时。休息阶段可一键「跳过休息」直接回到待机。
 - **离开自动暂停**：连续 15 秒检测不到有效人脸（面部宽度为 0）判定用户离开，自动暂停专注计时并弹气泡「看不到你啦，已为你自动暂停计时。」；重新检测到人脸后需连续稳定出现 10 秒（回归防抖）才弹「欢迎回来，别忘了点击「继续」恢复计时~」，**不会自动恢复计时**；短暂丢帧（≤ 1 秒）视为检测抖动，不打断连续性判定。
 - **专注日志**：每次番茄钟结束后按「起止时间 + 目标 + 警告次数 + 情绪关怀次数 + 人性化评语」写入数据库；日志页支持「当天 / 本周 / 本月」时间维度切换，顶部展示专注次数、总时长与预警次数的统计总结（含与昨天 / 上周 / 上个月的对比和坐姿评价），下方滚动查看该时段内的详细记录。
@@ -30,7 +30,7 @@
 - MediaPipe 0.10.21（Pose / FaceMesh）
 - OpenCV 4.11
 - PyQt5（桌宠窗口、番茄钟 UI、信号槽线程通信）
-- PyQt5 QtMultimedia（音效与完成任务视频，Windows 下使用 WMF 后端）
+- PyQt5 QtMultimedia（音效与完成提示音，Windows 下使用 WMF 后端）
 - SQLite（本地存储，WAL 模式）
 - 单元测试：纯 `assert` 脚本 + Qt offscreen 平台，无需 pytest、显示器或摄像头
 
@@ -54,7 +54,7 @@ PosturePet/
 │   └── font_setup.py        # 全局字体加载与回退
 ├── utils/
 │   ├── config.py            # 窗口、阈值、时长、字体、情绪阈值、默认基线等常量
-│   ├── media.py             # 音效/视频播放器，统一跟随全局音量
+│   ├── media.py             # 音效/完成提示音播放器，统一跟随全局音量
 │   └── smoothing.py         # 滑动窗口移动平均
 ├── data/
 │   └── db_manager.py        # SQLite 读写（会话、姿态事件、专注总结、待办、校准基线）
@@ -70,7 +70,7 @@ PosturePet/
 └── assests/
     ├── gifs/                # 桌宠 GIF 素材
     ├── images/              # 背景图 bg_main.png
-    ├── bgms/                # 音效与完成任务视频（mp3 / mp4）
+    ├── bgms/                # 音效与完成提示音（mp3 / m4a）
     └── fonts/               # 界面字体（otf）
 ```
 
@@ -142,7 +142,7 @@ pip install -r requirements.txt
 | `TIRED`（情绪） | GIF 动画 + 音效 + 气泡文案 | `assests/gifs/tired.GIF`（`GIF_PATHS["TIRED"]`）+ `assests/bgms/tired.mp3` + `EMOTION_BUBBLES["TIRED"]` | 疲劳关怀动图、音效与气泡「眼睛累了吧？看看远方休息一下哦~」 |
 | `ANXIOUS`（情绪） | GIF 动画 + 音效 + 气泡文案 | `assests/gifs/anxious.GIF`（`GIF_PATHS["ANXIOUS"]`）+ `assests/bgms/anxious.mp3` + `EMOTION_BUBBLES["ANXIOUS"]` | 焦虑关怀动图、音效与气泡「遇到难题了吗？深呼吸，慢慢来~」 |
 | `NORMAL`（情绪） | 无 | — | 不弹气泡、不播音效，恢复到当前姿态动图 |
-| 正常完成任务 | 两段 GIF 动画 + 视频 | 前半段 `assests/gifs/Task_Completed1.GIF`、后半段 `Task_Completed2.GIF`（`GIF_PATHS["TASK_DONE_1"]` / `["TASK_DONE_2"]`）+ `assests/bgms/finished.mp4` | 视频前半段时间展示第一段动图，后半段切换第二段；视频播完恢复常态 |
+| 正常完成任务 | 两段 GIF 动画 + 完成提示音 | 前半段 `assests/gifs/Task_Completed1.GIF`、后半段 `Task_Completed2.GIF`（`GIF_PATHS["TASK_DONE_1"]` / `["TASK_DONE_2"]`）+ `assests/bgms/finished_audio.m4a` | 音频前半段展示第一段动图，后半段切换第二段；音频播完恢复常态，不创建任何视频窗口 |
 | 提前完成任务 | GIF 动画（无音效） | `assests/gifs/earlier.GIF`（`GIF_PATHS["EARLIER"]`） | 仅展示提前完成动图 5 秒，不播放任何音效 |
 | 计时启动 | GIF 动画 + 音效 | `assests/gifs/start.GIF`（`GIF_PATHS["START"]`）+ `assests/bgms/start.mp3` | 启动专注时完整播放一遍 `start.GIF` 并播放启动音效，播完自动回到常态（`focus_started` 信号驱动） |
 | 专注结束 | 气泡文案 | `build_comment()`（`main.py`） | 展示本次专注评语气泡，同时写入 `focus_records.comment` |
@@ -151,7 +151,7 @@ pip install -r requirements.txt
 | 全局界面 | 背景图 | `assests/images/bg_main.png`（`BACKGROUND_IMAGE`） | 主窗口背景图、系统托盘图标 |
 | 全局数据 | SQLite 数据库 | `data/posture_pet.db` | 专注会话、姿态事件、专注总结、待办事项、校准基线的本地持久化 |
 
-> 所有音效与视频由 `utils/media.py` 的 `MediaManager` 统一播放，音量（0-100）取自设置页滑块并实时同步；`finished.mp4` 为 H.265/HEVC 编码，程序已强制使用 WMF 后端，系统需具备 HEVC 视频扩展。
+> 所有音效与完成提示音由 `utils/media.py` 的 `MediaManager` 统一播放，音量（0-100）取自设置页滑块并实时同步；完成提示音使用提取后的纯音频 `finished_audio.m4a`（AAC，不含视频轨），无需 HEVC 扩展，也不会出现黑色视频方框。
 
 > 扩展新状态时，在 `ui/pet_widget.py` 的 `GIF_PATHS` 或 `EMOTION_BUBBLES` 中注册资源，并同步在本表追加一行。
 
@@ -318,8 +318,8 @@ dist\PosturePet.exe
 - **摄像头无法打开**：确认未被其他软件占用，程序会打印友好提示而不是崩溃。
 - **界面字体回退**：优先加载 `assests/fonts/` 下的荆南麦圆体；文件缺失或注册失败时回退微软雅黑，仍不可用则使用系统默认字体，不会影响启动。
 - **桌宠缺少 `too_close-1/2.GIF` 或 `warning-1/2.GIF`**：缺少警告图时会自动回退到 `warning-1.GIF`，请保证素材目录完整。
-- **完成任务视频不播放**：`finished.mp4` 为 H.265/HEVC 编码，需要系统安装 Windows「HEVC 视频扩展」；程序已通过 `QT_MULTIMEDIA_PREFERRED_PLUGINS=windowsmediafoundation` 强制走 WMF 后端，若仍失败会在终端提示并自动跳过视频，桌宠动图正常展示。
-- **音效无声音**：先确认设置页音量滑块大于 0、系统输出设备正常；所有音效与视频共用同一音量值。
+- **完成任务没有声音**：确认 `assests/bgms/finished_audio.m4a` 存在、设置页音量大于 0、系统输出设备正常；完成提示音为纯 AAC 音频，不再依赖 HEVC 扩展，也不会再出现黑色视频方框。若仍无法播放，终端会打印「完成音效无法播放，已跳过」，桌宠动图正常展示。
+- **音效无声音**：先确认设置页音量滑块大于 0、系统输出设备正常；所有音效与完成提示音共用同一音量值。
 - **首次启动弹出校准窗口 / 校准一直不开始**：首次启动数据库无基线时属于预期的强制校准；若倒计时不动，说明未同时检测到人体与有效人脸，请正对摄像头并保证光线充足。校准前会自动开启「坐姿识别」。
 - **气泡不可见并出现 `UpdateLayeredWindowIndirect failed ... (参数错误)`**：这是 Windows 分层窗口更新失败，通常由「在顶层透明窗口上直接使用投影效果」导致脏矩形超出窗口范围。当前实现为「透明容器窗口 + 内部文字 QLabel」，投影只作用于内部标签，请勿把 `QGraphicsDropShadowEffect` 直接加回顶层气泡窗口。
 - **情绪气泡长时间不触发**：`TIRED` 需 EAR 累计低于 0.28 达 8 秒、`ANXIOUS` 需眉间距较参考值回落 5% 累计 5 秒；查看终端 `[坐姿]` 行的 `ear=` / `brow=` 实测值，再调整 `EAR_THRESHOLD` / `BROW_DROP_RATIO` 与对应时长。

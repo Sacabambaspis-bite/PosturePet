@@ -1,80 +1,36 @@
 import os
 from pathlib import Path
 
-# 强制使用 Windows Media Foundation 后端：finished.mp4 为 H.265/HEVC + AAC，
-# Qt 默认的 DirectShow 后端会直接报 InvalidMedia；WMF 配合系统 HEVC 扩展可正常播放。
+# 强制使用 Windows Media Foundation 后端：完成提示音为 M4A 容器内的 AAC 音轨，
+# WMF 后端可直接解码；这里不再涉及任何视频渲染。
 os.environ.setdefault(
     "QT_MULTIMEDIA_PREFERRED_PLUGINS", "windowsmediafoundation"
 )
 
 import utils.config as config
-from PyQt5.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
-from PyQt5.QtMultimediaWidgets import QVideoWidget
-from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assests"
 SFX_DIR = ASSETS_DIR / "bgms"
 
-# 各场景音效 / 视频资源
+# 各场景音效 / 完成提示音资源
 SFX_FILES = {
     "warning": SFX_DIR / "warning.mp3",
     "tired": SFX_DIR / "tired.mp3",
     "anxious": SFX_DIR / "anxious.mp3",
     "start": SFX_DIR / "start.mp3",
 }
-COMPLETION_VIDEO = SFX_DIR / "finished.mp4"
-
-# 庆祝视频窗口与桌宠的间距、最大显示宽度
-VIDEO_GAP = 10
-VIDEO_MAX_WIDTH = 640
-VIDEO_ASPECT = 1920 / 1080
-
-
-class CompletionVideoWindow(QWidget):
-    """完成任务庆祝视频窗口：无边框、置顶、不抢焦点。"""
-
-    def __init__(self):
-        # 输入：无
-        # 输出：无，创建隐藏的视频播放窗口
-        super().__init__(
-            None,
-            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-            | Qt.WindowDoesNotAcceptFocus,
-        )
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.video = QVideoWidget(self)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.video)
-        self.hide()
-
-    def show_above(self, anchor):
-        # 输入：作为锚点的桌宠 anchor
-        # 输出：无；按屏幕空间把视频居中放在桌宠上方
-        screen = QApplication.primaryScreen().availableGeometry()
-        width = min(VIDEO_MAX_WIDTH, max(screen.width() // 2, 320))
-        height = int(width / VIDEO_ASPECT)
-        self.resize(width, height)
-        self.video.setMinimumSize(width, height)
-
-        center = anchor.mapToGlobal(anchor.rect().center())
-        x = center.x() - width // 2
-        x = max(screen.left(), min(x, screen.right() - width))
-        y = anchor.mapToGlobal(anchor.rect().topLeft()).y() - height - VIDEO_GAP
-        if y < screen.top():
-            # 桌宠上方空间不足时退回屏幕居中，避免跑出屏幕
-            x = screen.left() + (screen.width() - width) // 2
-            y = screen.top() + (screen.height() - height) // 2
-        self.move(x, y)
+# 完成提示音：仅包含 AAC 音频轨，不含视频轨，避免出现黑框与 HEVC 解码依赖
+COMPLETION_AUDIO = SFX_DIR / "finished_audio.m4a"
 
 
 class MediaManager(QObject):
-    """统一管理音效与完成任务视频，并跟随全局音量滑块。"""
+    """统一管理音效与完成提示音，并跟随全局音量滑块。"""
 
-    # 视频播放到一半（用于切换桌宠第二段完成动图）
+    # 完成提示音播放到一半（用于切换桌宠第二段完成动图）
     completion_half = pyqtSignal()
-    # 视频播放结束或无法播放
+    # 完成提示音播放结束或无法播放
     completion_finished = pyqtSignal()
 
     def __init__(self, parent=None):
@@ -94,26 +50,27 @@ class MediaManager(QObject):
                 print(f"[音效] 文件不存在：{path}")
             self._sfx_players[key] = player
 
-        self._video_window = CompletionVideoWindow()
-        self._video = QMediaPlayer(self)
-        self._video.setVideoOutput(self._video_window.video)
-        self._video.setVolume(self._volume)
-        self._video.positionChanged.connect(self._on_video_position)
-        self._video.mediaStatusChanged.connect(self._on_video_status)
+        # 完成提示音播放器：不调用 setVideoOutput，避免无画面音频被渲染成黑框
+        self._completion_player = QMediaPlayer(self)
+        self._completion_player.setVolume(self._volume)
+        self._completion_player.positionChanged.connect(
+            self._on_completion_position
+        )
+        self._completion_player.mediaStatusChanged.connect(
+            self._on_completion_status
+        )
         self._half_emitted = False
-        # 解码器初始化期间先不显示视频窗口，避免出现黑屏
-        self._pending_show = False
         # 预热 start 音效解码管线：事件循环启动后静音短暂播放再停止，
         # 消除首次触发时的启动延迟；失败不影响正常播放
         QTimer.singleShot(0, self._prime_start_sfx)
 
     def set_volume(self, value):
         # 输入：音量 value（0-100）
-        # 输出：无；立即同步到所有音效与视频播放器
+        # 输出：无；立即同步到所有音效与完成提示音播放器
         self._volume = max(0, min(int(value), 100))
         for player in self._sfx_players.values():
             player.setVolume(self._volume)
-        self._video.setVolume(self._volume)
+        self._completion_player.setVolume(self._volume)
 
     def play_sfx(self, key):
         # 输入：音效标识 key（warning / tired / anxious）
@@ -159,29 +116,26 @@ class MediaManager(QObject):
         finally:
             player.setVolume(saved_volume)
 
-    def play_completion(self, anchor, video_path=COMPLETION_VIDEO):
-        # 输入：锚点桌宠 anchor、视频路径 video_path
+    def play_completion(self, audio_path=COMPLETION_AUDIO):
+        # 输入：完成提示音路径 audio_path（默认 finished.mp4，仅含音频）
         # 输出：True 表示已开始播放；False 表示资源缺失
-        video_path = Path(video_path)
-        if not video_path.exists():
-            print(f"[视频] 文件不存在：{video_path}")
+        audio_path = Path(audio_path)
+        if not audio_path.exists():
+            print(f"[完成音效] 文件不存在：{audio_path}")
             return False
         self.stop_completion()
         self._half_emitted = False
-        self._video.setMedia(QMediaContent(QUrl.fromLocalFile(str(video_path))))
-        self._video.setVolume(self._volume)
-        # 先算好位置但不显示，等首帧真正开始播放后再弹出窗口
-        self._video_window.show_above(anchor)
-        self._pending_show = True
-        self._video.play()
+        self._completion_player.setMedia(
+            QMediaContent(QUrl.fromLocalFile(str(audio_path)))
+        )
+        self._completion_player.setVolume(self._volume)
+        self._completion_player.play()
         return True
 
     def stop_completion(self):
         # 输入：无
-        # 输出：无；停止视频并隐藏窗口（不触发完成信号）
-        self._pending_show = False
-        self._video.stop()
-        self._video_window.hide()
+        # 输出：无；停止完成提示音（不触发完成信号）
+        self._completion_player.stop()
 
     def stop_all(self):
         # 输入：无
@@ -190,33 +144,25 @@ class MediaManager(QObject):
             player.stop()
         self.stop_completion()
 
-    def _on_video_position(self, position):
+    def _on_completion_position(self, position):
         # 输入：当前播放位置 position（毫秒）
-        # 输出：无；首帧开始后显示窗口，播放到一半时发出一次切换信号
-        if self._pending_show and position > 0:
-            self._pending_show = False
-            self._video_window.show()
-            self._video_window.raise_()
+        # 输出：无；播放到一半时发出一次切换信号，用于切换第二段动图
         if self._half_emitted:
             return
-        duration = self._video.duration()
+        duration = self._completion_player.duration()
         if duration > 0 and position >= duration // 2:
             self._half_emitted = True
             self.completion_half.emit()
 
-    def _on_video_status(self, status):
+    def _on_completion_status(self, status):
         # 输入：播放器媒体状态 status
-        # 输出：无；结束或失败时隐藏窗口并通知 UI 收尾
+        # 输出：无；结束或失败时通知 UI 收尾
         if status == QMediaPlayer.EndOfMedia:
             if not self._half_emitted:
-                # 极短视频兜底，保证两段动图都能展示
+                # 极短音频兜底，保证两段动图都能展示
                 self._half_emitted = True
                 self.completion_half.emit()
-            self._pending_show = False
-            self._video_window.hide()
             self.completion_finished.emit()
         elif status == QMediaPlayer.InvalidMedia:
-            print("[视频] finished.mp4 无法播放，已跳过庆祝视频")
-            self._pending_show = False
-            self._video_window.hide()
+            print("[完成音效] finished.mp4 无法播放，已跳过")
             self.completion_finished.emit()

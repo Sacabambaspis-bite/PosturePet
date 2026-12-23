@@ -5,8 +5,10 @@ from PyInstaller.utils.hooks import collect_data_files
 
 # 素材目录：逐文件收集，便于精确排除不参与打包的原始录屏
 ASSETS_DIR = Path(SPECPATH) / "assests"
-# 仅保留在仓库中，不写入 exe
-EXCLUDED_ASSETS = {"12月16日 (2).mp4"}
+# 仅保留在仓库中，不写入 exe：
+# - 原始录屏文件
+# - 已提取纯音频的视频源（运行时只使用 finished_audio.m4a）
+EXCLUDED_ASSETS = {"12月16日 (2).mp4", "finished.mp4"}
 
 datas = []
 for asset in ASSETS_DIR.rglob("*"):
