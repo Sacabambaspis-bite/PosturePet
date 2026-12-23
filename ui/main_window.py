@@ -1,10 +1,12 @@
 import time
+from pathlib import Path
 
-from PyQt5.QtCore import QPointF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QPointF, QSettings, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -29,7 +31,22 @@ import utils.config as config
 from ui.font_setup import current_font_family
 
 # 背景图（项目素材目录实际名为 assests）
-BACKGROUND_IMAGE = "assests/images/bg_main.png"
+IMAGE_DIR = Path(config.resource_path("assests/images"))
+DEFAULT_IMAGE = IMAGE_DIR / "bg_main.png"
+
+
+def available_themes():
+    # 主题名对应原图和按钮主色，沿用默认背景的半透明白色遮罩。
+    return {
+        "默认": (DEFAULT_IMAGE, "#78ffffff", "#2dd1b3"),
+        "蜂蜜松饼": (IMAGE_DIR / "bg1.png", "#78ffffff", "#986421"),
+        "可可蕾丝": (IMAGE_DIR / "bg2.png", "#78ffffff", "#94574c"),
+        "抹茶拿铁": (IMAGE_DIR / "bg3.png", "#78ffffff", "#637d39"),
+        "莓果丝绒": (IMAGE_DIR / "bg4.png", "#78ffffff", "#a44160"),
+        "柠檬奶酥": (IMAGE_DIR / "bg5.png", "#78ffffff", "#897122"),
+        "蓝莓雪花": (IMAGE_DIR / "bg6.png", "#78ffffff", "#326799"),
+    }
+
 
 # 日志页时间维度：(键, 按钮文案, 统计称谓, 对比称谓)
 LOG_PERIOD_OPTIONS = (
@@ -257,17 +274,24 @@ def _style_dialog_button_box(button_box):
 
 
 class BackgroundWidget(QWidget):
-    """绘制背景图并覆盖半透明白色遮罩，保证内容清晰。"""
+    """绘制背景图并覆盖半透明主题遮罩，保证内容清晰。"""
 
     def __init__(self, image_path, parent=None):
         # 输入：背景图路径 image_path、可选父窗口 parent
         # 输出：无
         super().__init__(parent)
         self._source = QPixmap(image_path)
+        self.overlay = QColor(255, 255, 255, 120)
         # 缩放结果缓存：仅尺寸 / DPR 变化时重新生成
         self._scaled = QPixmap()
         # 生成缓存时的目标物理尺寸，用于判断是否需要重建
         self._scaled_target = QSize()
+
+    def set_background(self, path, overlay):
+        self._source = QPixmap(str(path))
+        self.overlay = QColor(overlay)
+        self._scaled_target = QSize()
+        self.update()
 
     def _update_scaled(self):
         # 输入：无
@@ -300,7 +324,7 @@ class BackgroundWidget(QWidget):
 
     def paintEvent(self, event):
         # 输入：绘制事件 event
-        # 输出：无，直接绘制缓存图再叠半透明白色遮罩
+        # 输出：无，直接绘制缓存图再叠半透明主题遮罩
         # 仅尺寸 / DPR 变化时才会重建缓存，绘制热路径不再做高质量缩放
         self._update_scaled()
         painter = QPainter(self)
@@ -312,8 +336,8 @@ class BackgroundWidget(QWidget):
             offset_x = max((logical_w - self.width()) / 2.0, 0.0)
             offset_y = max((logical_h - self.height()) / 2.0, 0.0)
             painter.drawPixmap(QPointF(-offset_x, -offset_y), self._scaled)
-        # 半透明白色遮罩：降低不透明度，保留背景观感同时保证文字可读
-        painter.fillRect(self.rect(), QColor(255, 255, 255, 120))
+        # 半透明主题遮罩：降低不透明度，保留背景观感同时保证文字可读
+        painter.fillRect(self.rect(), self.overlay)
 
 
 class TargetDialog(QDialog):
@@ -476,9 +500,9 @@ class MainWindow(QMainWindow):
         # 可缩放窗口：小屏 / 高缩放下保证内容可达，同时保留默认尺寸
         self.setMinimumSize(760, 560)
         self.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
-        self.setStyleSheet(STYLE_SHEET.replace("__APP_FONT__", self.font_family))
-
-        central = BackgroundWidget(config.resource_path(BACKGROUND_IMAGE))
+        self.themes = available_themes()
+        self.settings = QSettings("PosturePet", "PosturePet")
+        central = BackgroundWidget(str(DEFAULT_IMAGE))
         self.setCentralWidget(central)
 
         outer = QVBoxLayout(central)
@@ -493,6 +517,20 @@ class MainWindow(QMainWindow):
         self.refresh_log()
         # 从数据库恢复历史待办，保证重启后数据不丢失
         self._load_todos()
+
+    def _apply_theme(self, name):
+        path, overlay, accent = self.themes[name]
+        self.centralWidget().set_background(path, overlay)
+        color = QColor(accent)
+        default = name == "默认"
+        style = STYLE_SHEET.replace("__APP_FONT__", self.font_family)
+        style = style.replace("#2dd1b3", accent)
+        if not default:
+            style = style.replace("#65e1ca", color.lighter(115).name())
+            style = style.replace("#229d86", color.darker(125).name())
+            style = style.replace("#4C9AFF", accent)
+        self.setStyleSheet(style)
+        self.settings.setValue("theme", name)
 
     def _build_main_page(self):
         # 输入：无
@@ -608,7 +646,24 @@ class MainWindow(QMainWindow):
         self.log_button = QPushButton("查看日志")
         self.log_button.setMinimumHeight(48)
 
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(QLabel("背景主题"))
+        self.theme_combo = QComboBox()
+        self.theme_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.theme_combo.setMinimumContentsLength(5)
+        self.theme_combo.addItems(list(self.themes))
+        saved = self.settings.value("theme", "默认", type=str)
+        # 兼容旧版使用图片文件名保存的主题。
+        for name, (path, _, _) in self.themes.items():
+            if saved in (name, path.name):
+                self.theme_combo.setCurrentText(name)
+                break
+        self.theme_combo.currentTextChanged.connect(self._apply_theme)
+        self._apply_theme(self.theme_combo.currentText())
+        theme_row.addWidget(self.theme_combo, 1)
+
         right.addWidget(title)
+        right.addLayout(theme_row)
         right.addWidget(QLabel("音量"))
         right.addWidget(self.volume_slider)
         right.addWidget(self.volume_value)

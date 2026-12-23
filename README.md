@@ -251,8 +251,12 @@ pip install -r requirements.txt
 
 ## 打包
 
+在 Windows x64 项目根目录运行以下命令。已使用 Python 3.12、PyQt5 5.15.11 和 PyInstaller 6.22.3 构建。请保留 PosturePet.spec 和 packaging_imports.py，它们会收集模型及素材，并在 Qt 之前加载 MediaPipe。
+
+生成的单文件程序位于 `dist\PosturePet.exe`。打包版将待办、日志和校准记录保存到 `%LOCALAPPDATA%\PosturePet\posture_pet.db`，与源码版的数据分开。
+
 ```powershell
-pyinstaller -F -w --add-data "assests;assests" main.py
+python -m PyInstaller --noconfirm PosturePet.spec
 ```
 
 ## 常见问题
