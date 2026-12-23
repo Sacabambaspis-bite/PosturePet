@@ -1,10 +1,18 @@
+import os
+import sys
 import sqlite3
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-# 数据库文件与模块同目录，全部数据留在本地，不上传任何服务器
-DB_PATH = Path(__file__).resolve().parent / "posture_pet.db"
+# 单文件程序解压目录会在退出时清理，用户数据需单独保存。
+if getattr(sys, "frozen", False):
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "PosturePet"
+    base.mkdir(parents=True, exist_ok=True)
+    DB_PATH = base / "posture_pet.db"
+else:
+    DB_PATH = Path(__file__).resolve().parent / "posture_pet.db"
+
 
 # 写操作遇到 "database is locked" 时的重试次数与间隔
 WRITE_RETRIES = 3
