@@ -202,6 +202,9 @@ class CameraThread(QThread):
         # 最近一次人脸检测的原始结果：不受冷却期清零影响，供校准向导使用
         last_face_width = 0.0
         last_face_detected = False
+        # 最近一次人脸指标，用于终端实时输出，便于按实测值微调阈值
+        last_ear = 0.0
+        last_brow_ratio = 0.0
         # 终端实时输出节流：结果变化或超过间隔时打印，避免每帧刷屏
         last_posture_log_time = 0.0
         last_posture_signature = None
@@ -250,8 +253,8 @@ class CameraThread(QThread):
                 # 校准期间冻结状态机：旧基线可能与当前穿衣/角度不符，
                 # 若继续判定会在校准弹窗背后误报警告、播放音效甚至暂停番茄钟
                 calibrating = self._calibrating
-                # 冷却锁定期：屏蔽姿态 / 情绪 / 距离的全部状态判定与切换请求，
-                # 所有连续计时归零，冷却结束后重新从零累计条件
+                # 冷却锁定期：屏蔽姿态 / 距离的状态判定与切换请求；
+                # 情绪累计不受冷却影响，避免频繁警告导致疲劳 / 焦虑永不触发
                 cooling = cooldown.is_locked(now)
                 if calibrating:
                     state_machine.reset()
@@ -265,9 +268,7 @@ class CameraThread(QThread):
                         self.status_changed.emit("NORMAL")
                 elif cooling:
                     state_machine.reset()
-                    emotion_machine.reset()
                     face_width_ratio = 0.0
-                    self._last_emotion = "NORMAL"
                     posture_state = state_machine.state
                 else:
                     # 离屏过近时身体出框，姿态角度不可信，优先交给距离提醒处理
@@ -310,14 +311,22 @@ class CameraThread(QThread):
                         if face_result["detected"]
                         else 0.0
                     )
-                    if not cooling and not calibrating:
+                    last_ear = face_result["ear"] if face_result["detected"] else 0.0
+                    last_brow_ratio = (
+                        face_result["brow_ratio"] if face_result["detected"] else 0.0
+                    )
+                    if not calibrating:
                         if face_result["detected"]:
-                            face_width_ratio = face_result["face_width_ratio"]
+                            if not cooling:
+                                face_width_ratio = face_result["face_width_ratio"]
+                            # 情绪判定独立于姿态冷却：冷却只屏蔽距离提醒，
+                            # 不清零疲劳 / 焦虑累计，避免频繁警告导致情绪永不触发
                             emotion_state = emotion_machine.update(
-                                face_result["ear"], face_result["brow_furrow"], now
+                                face_result["ear"], face_result["brow_ratio"], now
                             )
                         else:
-                            face_width_ratio = 0.0
+                            if not cooling:
+                                face_width_ratio = 0.0
                             # 离开画面时清空连续计时，重新出现后需重新累计
                             emotion_machine.reset()
                             emotion_state = emotion_machine.state
@@ -329,7 +338,7 @@ class CameraThread(QThread):
                                 print(
                                     f"[检测] 情绪状态切换 -> {emotion_state} "
                                     f"(ear={face_result['ear']:.3f}, "
-                                    f"brow={face_result['brow_furrow']:.3f})"
+                                    f"brow={face_result['brow_ratio']:.3f})"
                                 )
                             else:
                                 print(
@@ -375,12 +384,8 @@ class CameraThread(QThread):
                     cooldown.trigger(now)
                     state_machine.reset()
                     posture_gate.reset()
-                    emotion_machine.reset()
                     face_width_ratio = 0.0
                     ui_state = "NORMAL"
-                    if self._last_emotion not in (None, "NORMAL"):
-                        self._last_emotion = "NORMAL"
-                        self.emotion_changed.emit("NORMAL")
                     print(
                         f"[检测] 警告状态消失 -> 进入冷却期 "
                         f"{cooldown.cooldown_seconds:.1f}s"
@@ -443,6 +448,7 @@ class CameraThread(QThread):
                             f"面部占比={last_face_width:.3f} 距离={distance_text} | "
                             f"姿态={pose_text} "
                             f"人脸={'检出' if last_face_detected else '未检出'} "
+                            f"ear={last_ear:.2f} brow={last_brow_ratio:.3f} "
                             f"画面={brightness:.0f}/{contrast:.0f}"
                         )
         finally:

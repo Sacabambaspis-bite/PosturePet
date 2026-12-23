@@ -9,9 +9,9 @@
 - **无效帧保护**：摄像头被遮挡、画面过暗或无纹理、人员离开、头部/肩部关键点不可信或几何退化时，检测器输出 `valid=False` 且数值为 `None`，不再用 `0` 冒充真实测量值；桌面摄像头常见只拍到上半身，髋部允许合理外推，不会因此整帧失效。连续 3 秒无有效姿态自动复位到 `NORMAL` 并进入冷却，杜绝误报「驼背」。
 - **坐姿与距离校准**：首次启动强制弹出校准向导（也可在主窗口设置区点「重新校准」），对话框提示「坐直、头部端正、正视屏幕」，摄像头连续检测到人脸时采集 3 秒原始指标（头部前伸 / 脊柱角度 / 面部宽度）并求均值写入 `user_baseline`；未检测到人时倒计时暂停并提示，取消则不覆盖旧基线。运行时的偏差以数据库基线为基准，适配穿衣厚度、耳机、摄像头角度等个体差异。
 - **坐姿状态机**：仅在有效帧上累计偏差，持续超过阈值 2 秒才判定为 `WARNING`，避免误报；回落后强制回到 `NORMAL` 并进入冷却期。
-- **警告冷却锁**：任一警告类状态（`WARNING` / `TOO_CLOSE`）消失后，桌宠强制回到 `NORMAL` 并锁定 `WARNING_COOLDOWN_SECONDS`（默认 10 秒）；冷却期内完全屏蔽情绪触发、距离提醒与一切状态切换请求，冷却结束后再从零重新评估状态条件，避免桌宠在警告与常态之间反复抽搐。
+- **警告冷却锁**：任一警告类状态（`WARNING` / `TOO_CLOSE`）消失后，桌宠强制回到 `NORMAL` 并锁定 `WARNING_COOLDOWN_SECONDS`（默认 10 秒）；冷却期内屏蔽距离提醒与姿态状态切换，但情绪累计独立运行、不清零，避免频繁坐姿警告把疲劳 / 焦虑判定"饿死"。冷却结束后再从零重新评估姿态条件，避免桌宠在警告与常态之间反复抽搐。
 - **离屏距离预警**：MediaPipe FaceMesh 以面部宽度占画面比例估算距离，实时占比达到校准基线的 1.3 倍即触发 `TOO_CLOSE`（未校准时回退固定阈值 0.40）。
-- **无感知疲劳与情绪关怀**：FaceMesh 计算眼睛纵横比（EAR）与皱眉指数（brow_furrow），滑动平均平滑后由 `EmotionStateMachine` 判定 `TIRED` / `ANXIOUS`，切换专属动图、播放关怀音效并弹出气泡；情绪关怀优先级低于坐姿警告。
+- **无感知疲劳与情绪关怀**：FaceMesh 计算眼睛纵横比（EAR）与皱眉比例（brow_ratio），滑动平均平滑后由 `EmotionStateMachine` 按"累计时长 + 衰减"判定 `TIRED` / `ANXIOUS`，切换专属动图、播放关怀音效并弹出气泡；眨眼等短暂恢复只回退不清零，情绪关怀优先级低于坐姿警告。
 - **桌宠反馈**：无边框置顶桌宠按状态切换 GIF（正常 / 警告两组随机 / 过近两组随机），同时播放提示音并弹出气泡，可鼠标拖拽；气泡会跟随桌宠移动；未计时时**左键双击**在 `idle-1 → idle-2 → idle-3 → idle-4` 间循环切换待机动图，计时中双击不切换；**左键单击**在系统双击判定窗口结束后调出主窗口。
 - **气泡样式**：白色圆角 + 投影，使用全局「荆南麦圆体」，默认 30px，展示 5 秒后自动消失；气泡宽度不超过桌宠当前宽度（桌宠过小时保底 160px），超长文案自动换行。
 - **计时中气泡交互**：倒计时运行时，鼠标**悬停**或**左键双击**桌宠即在正上方弹出剩余时间气泡（50px，每秒实时刷新）；鼠标**移出**桌宠则随机弹出励志语气泡（与警告气泡同款样式、30px，不连续重复）；仅计时激活时触发，不影响原计时功能。
@@ -65,7 +65,8 @@ PosturePet/
 │   ├── test_pet_clicks.py     # 桌宠单击 / 双击交互单元测试（offscreen，无需摄像头）
 │   ├── test_calibration.py    # 校准向导 / 基线读写 / 跨线程指标传输单元测试
 │   ├── test_pomodoro.py       # 番茄钟跳过休息状态迁移单元测试
-│   └── test_posture_validity.py # 无效帧 / 几何退化 / 无数据超时 / 输入闸门单元测试
+│   ├── test_posture_validity.py # 无效帧 / 几何退化 / 无数据超时 / 输入闸门单元测试
+│   └── test_emotion.py        # 情绪累计 / 眨眼容忍 / 相对皱眉阈值单元测试
 └── assests/
     ├── gifs/                # 桌宠 GIF 素材
     ├── images/              # 背景图 bg_main.png
@@ -101,24 +102,31 @@ pip install -r requirements.txt
 
 | 指标 | 关键点 | 计算方式 | 说明 |
 | --- | --- | --- | --- |
-| `ear` | 左右眼各 6 点 | 双眼 `(竖向上眼睑间距 + 下眼睑间距) / (2 × 眼角水平间距)` 的均值 | 值越低越接近闭眼/长时间不眨眼 |
-| `brow_furrow` | 眉毛内侧 107/336、鼻梁中点 168 | 左右眉毛内侧到鼻梁中点的垂直距离均值 | 值越低表示眉头压得越低（皱眉） |
+| `ear` | 左右眼各 6 点 | 双眼 `(竖向上眼睑间距 + 下眼睑间距) / (2 × 眼角水平间距)` 的均值 | 值越低越接近眼睑下垂 / 疲劳 |
+| `brow_furrow` | 眉毛内侧 107/336、鼻梁中点 168 | 左右眉毛内侧到鼻梁中点的垂直距离均值（原始值，仅调试） | 值越低表示眉头压得越低 |
+| `brow_ratio` | 同上 | `brow_furrow × 画面高度 / (面部宽度比例 × 画面宽度)` | 按面部宽度归一化，抵消坐姿距离、分辨率与画面宽高比 |
 
-两个指标均复用 `utils/smoothing.py` 的 `MovingAverage`（窗口 `SMOOTHING_WINDOW_SIZE`）平滑，并在检测结果字典中返回 `ear`、`brow_furrow` 字段。
+两个指标均复用 `utils/smoothing.py` 的 `MovingAverage`（窗口 `SMOOTHING_WINDOW_SIZE`）平滑，检测结果字典返回 `ear`、`brow_furrow`（原始值）与 `brow_ratio`（判定值）。
 
 ### 状态判定（core/emotion_state.py）
 
 | 状态 | 触发条件 | 气泡文案 |
 | --- | --- | --- |
-| `NORMAL` | 未满足下述持续条件 | 无 |
-| `TIRED` | `ear < EAR_THRESHOLD` 连续 ≥ `TIRED_DURATION`（默认 20 秒） | 眼睛累了吧？看看远方休息一下哦~ |
-| `ANXIOUS` | `brow_furrow < BROW_THRESHOLD` 连续 ≥ `ANXIOUS_DURATION`（默认 15 秒） | 遇到难题了吗？深呼吸，慢慢来~ |
+| `NORMAL` | 未满足下述累计条件 | 无 |
+| `TIRED` | `ear < EAR_THRESHOLD`（默认 0.28）累计 ≥ `TIRED_DURATION`（默认 8 秒） | 眼睛累了吧？看看远方休息一下哦~ |
+| `ANXIOUS` | `brow_ratio` 较本次会话参考值回落 ≥ 5% 累计 ≥ `ANXIOUS_DURATION`（默认 5 秒） | 遇到难题了吗？深呼吸，慢慢来~ |
 
 - 两个条件同时满足时优先判定 `TIRED`。
-- 条件中断（恢复眨眼/舒展眉头）立即回到 `NORMAL`；未检测到人脸时清空连续计时。
+- 条件满足时按帧间隔累计；条件解除时按 `EMOTION_DECAY_RATIO`（默认 0.5/秒）衰减，短暂睁眼或舒展眉头只回退、不清零，避免眨眼打断累计。
+- 未检测到人脸时清空累计与皱眉参考值，重新出现后重新累计。
 - 状态切换才会发出 `emotion_changed` 信号，不会每帧重复弹气泡。
-- **优先级**：桌宠处于 `WARNING` / `TOO_CLOSE` 时，情绪关怀气泡静默，也不计入本次专注的 `care_count`；警告消失后的冷却期内情绪判定同样暂停，冷却结束重新累计。
-- **参数校准**：`BROW_THRESHOLD` 与摄像头分辨率、坐姿距离相关，可观察终端日志 `[检测] 情绪状态切换 -> ... (ear=..., brow=...)` 的实测值后在 `utils/config.py` 中微调。
+
+### 使用方法与注意事项
+
+- **自动运行**：无需单独开启，主界面勾选坐姿识别后情绪检测即随摄像头帧运行；每次状态切换只提醒一次，成功弹出的关怀会计入本次专注的 `care_count`。
+- **优先级**：桌宠处于 `WARNING` / `TOO_CLOSE` 时，情绪关怀气泡静默；警告消失后的冷却期不再暂停情绪累计。
+- **参数校准**：实测正脸睁眼 EAR 约 0.46、眯眼约 0.32；中性眉间距比例约 0.126、明显皱眉约 0.117。可观察终端 `[坐姿]` 行的 `ear=` / `brow=` 实测值后微调 `utils/config.py`。
+- **已知限制**：皱眉关键点的位移幅度较小（实测明显皱眉仅回落约 7%），因此焦虑判定采用相对回落 + 累计时长，避免用固定绝对值造成漏报或误报；光线过暗或侧脸时建议以坐姿校准时的正脸取景为准。
 
 ### 专注统计
 
@@ -219,10 +227,11 @@ pip install -r requirements.txt
 | `POMODORO_BREAK_MINUTES` | 5 | 休息时长（分钟） |
 | `FACE_TOO_CLOSE_RATIO` | 1.3 | 实时面部占比达到基线面部占比的该倍数即判定过近 |
 | `FACE_TOO_CLOSE_THRESHOLD` | 0.4 | 尚未校准（基线缺失）时的兜底固定阈值 |
-| `EAR_THRESHOLD` | 0.18 | 眼睛纵横比低于该值视为闭眼/长时间不眨眼 |
-| `BROW_THRESHOLD` | 0.02 | 皱眉指数低于该值视为持续皱眉（建议实机校准） |
-| `TIRED_DURATION` | 20.0 | 低 EAR 连续多久判定为 `TIRED`（秒） |
-| `ANXIOUS_DURATION` | 15.0 | 持续皱眉多久判定为 `ANXIOUS`（秒） |
+| `EAR_THRESHOLD` | 0.28 | 眼睛纵横比低于该值视为眼睑下垂 / 疲劳（实测睁眼≈0.46、眯眼≈0.32） |
+| `BROW_DROP_RATIO` | 0.95 | 眉间距较本次会话参考值回落超过 5% 视为皱眉 |
+| `TIRED_DURATION` | 8.0 | 低 EAR 累计多久判定为 `TIRED`（秒） |
+| `ANXIOUS_DURATION` | 5.0 | 皱眉累计多久判定为 `ANXIOUS`（秒） |
+| `EMOTION_DECAY_RATIO` | 0.5 | 条件解除后累计值每秒回退比例，短暂波动只回退不清零 |
 
 ### 气泡参数（ui/pet_widget.py）
 
@@ -247,17 +256,61 @@ pip install -r requirements.txt
 .\venv\Scripts\python.exe test\test_calibration.py    # 校准向导 / 基线读写 / 跨线程指标传输单元测试
 .\venv\Scripts\python.exe test\test_pomodoro.py       # 番茄钟跳过休息状态迁移单元测试
 .\venv\Scripts\python.exe test\test_posture_validity.py # 无效帧 / 几何退化 / 无数据超时 / 输入闸门单元测试
+.\venv\Scripts\python.exe test\test_emotion.py         # 情绪累计 / 眨眼容忍 / 相对皱眉阈值单元测试
 ```
 
 ## 打包
 
-在 Windows x64 项目根目录运行以下命令。已使用 Python 3.12、PyQt5 5.15.11 和 PyInstaller 6.22.3 构建。请保留 PosturePet.spec 和 packaging_imports.py，它们会收集模型及素材，并在 Qt 之前加载 MediaPipe。
+### 环境与依赖
 
-生成的单文件程序位于 `dist\PosturePet.exe`。打包版将待办、日志和校准记录保存到 `%LOCALAPPDATA%\PosturePet\posture_pet.db`，与源码版的数据分开。
+- Windows 10/11 x64，Python 3.12（建议与已验证环境一致）
+- 安装依赖：`pip install -r requirements.txt`（包含 mediapipe、opencv-python、PyQt5、pygame、matplotlib、pyinstaller）
+- 已验证组合：Python 3.12 + PyQt5 5.15.11 + PyInstaller 6.22.3
+- 必须保留 `PosturePet.spec` 与 `packaging_imports.py`：前者收集模型与素材，后者保证 cv2 / MediaPipe 先于 Qt 加载
+
+### 打包步骤
 
 ```powershell
+# 1. 在项目根目录激活虚拟环境
+.\venv\Scripts\activate
+
+# 2. 安装依赖（已安装可跳过）
+pip install -r requirements.txt
+
+# 3. 按 spec 打包（单文件、无控制台窗口）
 python -m PyInstaller --noconfirm PosturePet.spec
+
+# 4. 产物位置
+dist\PosturePet.exe
 ```
+
+构建缓存异常时可先执行 `python -m PyInstaller --clean --noconfirm PosturePet.spec`。
+
+### spec 关键配置
+
+| 配置 | 作用 |
+| --- | --- |
+| `datas = [('assests', 'assests')]` | 打包 GIF / BGM / 字体 / 背景主题素材 |
+| `collect_data_files('mediapipe')` | 收集 MediaPipe 模型与二进制数据，缺失会导致检测静默失效 |
+| `excludes=['jax', 'jaxlib', 'IPython']` | 排除无关大依赖，显著减小体积 |
+| 注入 `packaging_imports` | 将其插到 `pyi_rth_pyqt5` 之前，避免 DLL 加载顺序问题 |
+| `console=False` | 生成窗口程序，不弹出终端 |
+
+### 数据位置
+
+- 源码运行：`data/posture_pet.db`
+- 打包运行：`%LOCALAPPDATA%\PosturePet\posture_pet.db`（单文件解压目录退出即清理，用户数据必须单独存放）
+
+### 常见问题
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 启动报 MediaPipe / cv2 DLL 加载失败 | Qt 先于 MediaPipe 被导入 | 确认 `packaging_imports.py` 存在且 spec 中的插入逻辑未被删除 |
+| 打包后始终无人脸 / 姿态结果 | MediaPipe 模型数据未收集 | 确认 `collect_data_files('mediapipe')` 与 `assests` 均在 spec 中 |
+| 打包后历史记录"丢失" | 单文件临时目录被清理 | 数据已改存 `%LOCALAPPDATA%`，检查目录写权限或杀毒拦截 |
+| 生成的 exe 体积过大 | 未排除 jax / jaxlib | 保留 spec 中的 `excludes` |
+| 双击无反应 | 缺少 VC++ 运行库或被杀毒隔离 | 安装 Microsoft VC++ 运行库，或将 exe 加入信任 |
+| 更换图标 / 名称 | 需修改 spec | 在 `EXE(...)` 中设置 `name`、`icon` 后重新打包 |
 
 ## 常见问题
 
@@ -269,7 +322,7 @@ python -m PyInstaller --noconfirm PosturePet.spec
 - **音效无声音**：先确认设置页音量滑块大于 0、系统输出设备正常；所有音效与视频共用同一音量值。
 - **首次启动弹出校准窗口 / 校准一直不开始**：首次启动数据库无基线时属于预期的强制校准；若倒计时不动，说明未同时检测到人体与有效人脸，请正对摄像头并保证光线充足。校准前会自动开启「坐姿识别」。
 - **气泡不可见并出现 `UpdateLayeredWindowIndirect failed ... (参数错误)`**：这是 Windows 分层窗口更新失败，通常由「在顶层透明窗口上直接使用投影效果」导致脏矩形超出窗口范围。当前实现为「透明容器窗口 + 内部文字 QLabel」，投影只作用于内部标签，请勿把 `QGraphicsDropShadowEffect` 直接加回顶层气泡窗口。
-- **情绪气泡长时间不触发**：`TIRED` 需 EAR 连续低于阈值 20 秒、`ANXIOUS` 需皱眉指数连续低于阈值 15 秒；可查看终端 `[检测] 情绪状态切换 -> ...` 日志中的实测值，再调整 `EAR_THRESHOLD` / `BROW_THRESHOLD`。
+- **情绪气泡长时间不触发**：`TIRED` 需 EAR 累计低于 0.28 达 8 秒、`ANXIOUS` 需眉间距较参考值回落 5% 累计 5 秒；查看终端 `[坐姿]` 行的 `ear=` / `brow=` 实测值，再调整 `EAR_THRESHOLD` / `BROW_DROP_RATIO` 与对应时长。
 
 ## 数据与隐私
 
@@ -278,6 +331,15 @@ python -m PyInstaller --noconfirm PosturePet.spec
 - 删除该文件即可清空全部历史数据。
 
 ## 变更记录
+
+### 2026-12-23 · 情绪检测修复
+
+- 修正疲劳 / 焦虑几乎无法触发的问题：`EAR_THRESHOLD` 0.18 → 0.28，`TIRED_DURATION` 20 → 8 秒，`ANXIOUS_DURATION` 15 → 5 秒。
+- 判定由"连续计时、一帧恢复即清零"改为"累计时长 + 按比例衰减"，眨眼不再打断累计，短暂波动也不会误报。
+- 皱眉改为按面部宽度归一化的相对回落（默认 5%），不再依赖固定绝对值，消除距离与画幅导致的漂移。
+- 姿态警告冷却期不再清零情绪累计，避免频繁坐姿提醒导致情绪永不触发。
+- 终端 `[坐姿]` 行新增 `ear=` / `brow=` 实测值，便于现场调参；新增 `test_emotion.py`（10 例）。
+- 打包章节补充依赖、spec 参数、数据路径与常见问题。
 
 ### 2026-12-22 · 距离阈值调整
 

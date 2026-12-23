@@ -59,7 +59,12 @@ class FaceDetector:
 
     def process_frame(self, frame):
         # 输入：BGR 图像帧 frame
-        # 输出：字典 {"detected", "face_width_ratio", "ear", "brow_furrow"}
+        # 输出：字典
+        #   detected：是否检出人脸
+        #   face_width_ratio：面部宽度 / 画面宽度
+        #   ear：双眼纵横比均值
+        #   brow_furrow：眉到鼻梁的原始归一化距离（调试用）
+        #   brow_ratio：眉到鼻梁距离 / 面部宽度（判定用，抵消距离与宽高比）
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         results = self.face_mesh.process(rgb_frame)
 
@@ -69,8 +74,10 @@ class FaceDetector:
                 "face_width_ratio": 0,
                 "ear": 0.0,
                 "brow_furrow": 0.0,
+                "brow_ratio": 0.0,
             }
 
+        height, width = frame.shape[:2]
         landmarks = results.multi_face_landmarks[0].landmark
         left_edge = landmarks[LEFT_FACE_EDGE_INDEX]
         right_edge = landmarks[RIGHT_FACE_EDGE_INDEX]
@@ -84,17 +91,21 @@ class FaceDetector:
         ) / 2
         ear = self.ear_smoother.update(raw_ear)
 
-        # 皱眉指数：左右眉毛内侧到鼻梁中点的垂直距离均值，越小说明眉头压得越低
+        # 皱眉指数：眉毛内侧到鼻梁中点的垂直距离，换算为像素后
+        # 再除以面部宽度像素，得到与距离、分辨率、画面宽高比无关的比例
         nose_y = landmarks[NOSE_BRIDGE_INDEX].y
         raw_furrow = (
             abs(landmarks[LEFT_BROW_INNER_INDEX].y - nose_y)
             + abs(landmarks[RIGHT_BROW_INNER_INDEX].y - nose_y)
         ) / 2
-        brow_furrow = self.brow_smoother.update(raw_furrow)
+        face_width_px = max(ratio * width, 1.0)
+        raw_ratio = (raw_furrow * height) / face_width_px
+        brow_ratio = self.brow_smoother.update(raw_ratio)
 
         return {
             "detected": True,
             "face_width_ratio": ratio,
             "ear": ear,
-            "brow_furrow": brow_furrow,
+            "brow_furrow": raw_furrow,
+            "brow_ratio": brow_ratio,
         }
